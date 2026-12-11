@@ -141,6 +141,16 @@ def check_language_guard(report: Report) -> None:
                 f'python "{SKILL_ROOT / "guard" / "install.py"}" --lang ko  (SETUP.md 7장)')
 
 
+def check_process_guard(report: Report) -> None:
+    settings = Path.home() / ".claude" / "settings.json"
+    text = settings.read_text(encoding="utf-8") if settings.is_file() else ""
+    if "process_guard.py" in text:
+        report.ok("프로세스 지킴이 훅 설치됨(~/.claude/settings.json)")
+        return
+    report.warn("프로세스 지킴이 훅 없음 — 끝나지 않는 bash·tail이 쌓여도 막지 못함",
+                f'python "{SKILL_ROOT / "guard" / "install_process_guard.py"}"  (SETUP.md 8장)')
+
+
 def main(argv: list[str]) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -158,6 +168,7 @@ def main(argv: list[str]) -> int:
     check_skill_files(report)
     check_project(report, root)
     check_language_guard(report)
+    check_process_guard(report)
     check_link(report, root)
     print(f"\n결과: 실패 {report.failed} · 경고 {report.warned}")
     return 1 if report.failed else 0

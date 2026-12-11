@@ -1,0 +1,141 @@
+"""프로세스 지킴이 훅. 끝나지 않는 대기 명령을 막고, 남은 bash·tail을 정리한다.
+
+사용: python guard/process_guard.py check         # PreToolUse 훅(표준 입력 JSON)
+      python guard/process_guard.py clean         # 지금 정리(--dry-run이면 세기만)
+      python guard/process_guard.py clean --hook  # Stop 훅(10분에 한 번만)
+끄기: 환경변수 PROCESS_GUARD_OFF=1
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+# 명령 자리에 온 것만 잡는다(따옴표 속 검색어·커밋 메시지는 통과, timeout으로 감싼 것도 통과).
+COMMAND_START = r"(?:^|[;&|({]|\b(?:do|then|else|exec|nohup)\b|-c\s*[\"'])\s*"
+ENDLESS = re.compile(COMMAND_START + r"(?:tail\b[^;&|\n]*\s(?:-\w*[fF]\w*|--follow\S*)\s[^;&|\n]*/dev/null|sleep\s+inf(?:inity)?\b)",
+                     re.MULTILINE)
+SCRIPT_PATH = re.compile(r"[^\s\"';&|()<>]+\.(?:sh|bash)\b")
+SCRIPT_SUFFIXES = {".sh", ".bash"}
+SCRIPT_MAX_BYTES = 200_000
+REASON = ("끝나지 않는 대기 명령(tail -f /dev/null, sleep infinity)은 bash·tail·콘솔 창 호스트가 계속 쌓여 금지입니다. "
+          "유니티 컴파일·테스트는 `unity status --until-ready`나 상태 조회 명령에 `timeout 초`를 붙여 기다리고, "
+          "몇 초 쉬기는 `python -c \"import time; time.sleep(5)\"`처럼 스스로 끝나는 명령을 씁니다.")
+TAIL_AGE_MINUTES = 10
+BASH_AGE_MINUTES = 120
+HOOK_INTERVAL_SECONDS = 600
+STAMP = Path.home() / ".claude" / ".process-guard" / "last-clean"
+QUERY = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;$n=Get-Date;"
+         "ConvertTo-Json -Compress @(Get-CimInstance Win32_Process|ForEach-Object{[pscustomobject]@{"
+         "id=$_.ProcessId;parent=$_.ParentProcessId;name=$_.Name;command=$_.CommandLine;"
+         "age=($n-$_.CreationDate).TotalMinutes}})")
+CLEANABLE = {"bash.exe", "tail.exe"}
+
+
+def to_native(path: str, cwd: str) -> Path:
+    match = re.match(r"^/([a-zA-Z])/(.*)$", path)
+    native = Path(f"{match.group(1)}:/{match.group(2)}") if match else Path(os.path.expanduser(path))
+    return native if native.is_absolute() else Path(cwd or ".") / native
+
+
+def scripts_in(command: str, cwd: str):
+    for found in SCRIPT_PATH.findall(command):
+        path = to_native(found, cwd)
+        try:
+            if path.is_file() and path.stat().st_size <= SCRIPT_MAX_BYTES:
+                yield path, path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+
+
+def violation(event: dict) -> str:
+    """막아야 하면 어디서 걸렸는지, 아니면 빈 문자열."""
+    tool, data = event.get("tool_name", ""), event.get("tool_input") or {}
+    if tool in ("Write", "Edit"):
+        path = data.get("file_path", "")
+        text = data.get("content") or data.get("new_string") or ""
+        return path if Path(path).suffix in SCRIPT_SUFFIXES and ENDLESS.search(text) else ""
+    command = data.get("command", "")
+    if ENDLESS.search(command):
+        return "명령"
+    for path, text in scripts_in(command, event.get("cwd", "")):
+        if ENDLESS.search(text):
+            return str(path)
+    return ""
+
+
+def check() -> int:
+    if os.environ.get("PROCESS_GUARD_OFF") == "1":
+        return 0
+    try:
+        where = violation(json.loads(sys.stdin.buffer.read().decode("utf-8")))
+    except (ValueError, AttributeError, TypeError):
+        return 0
+    if where:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": f"{REASON} (걸린 곳: {where})"}}, ensure_ascii=False))
+    return 0
+
+
+def targets(processes: list) -> list:
+    """정리할 프로세스. 부모가 살아 있는 bash와 다른 프로그램은 절대 넣지 않는다."""
+    by_id = {p["id"]: p for p in processes}
+    parents = {p["parent"] for p in processes}
+    result = []
+    for p in processes:
+        if p["name"] not in CLEANABLE:
+            continue
+        command = p.get("command") or ""
+        if p["name"] == "tail.exe":
+            if re.search(r"-f\s+/dev/null\s*$", command) and p["age"] >= TAIL_AGE_MINUTES:
+                result.append(p)
+            continue
+        parent = by_id.get(p["parent"])
+        orphan = parent is None or parent["age"] < p["age"]
+        if orphan and p["id"] not in parents and p["age"] >= BASH_AGE_MINUTES and "CLAUDE" in command.upper():
+            result.append(p)
+    return result
+
+
+def clean(dry_run: bool, from_hook: bool) -> int:
+    if os.name != "nt" or os.environ.get("PROCESS_GUARD_OFF") == "1":
+        return 0
+    if from_hook:
+        if STAMP.is_file() and time.time() - STAMP.stat().st_mtime < HOOK_INTERVAL_SECONDS:
+            return 0
+        STAMP.parent.mkdir(parents=True, exist_ok=True)
+        STAMP.touch()
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", QUERY],
+                             capture_output=True, timeout=15).stdout
+        processes = json.loads(out.decode("utf-8-sig"))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return 0
+    found = targets(processes)
+    if not dry_run:
+        for start in range(0, len(found), 100):
+            ids = [arg for p in found[start:start + 100] for arg in ("/PID", str(p["id"]))]
+            subprocess.run(["taskkill", "/F", *ids], capture_output=True, timeout=30)
+    if not from_hook:
+        print(f"{'정리 대상' if dry_run else '정리함'}: bash {sum(p['name'] == 'bash.exe' for p in found)}개, "
+              f"tail {sum(p['name'] == 'tail.exe' for p in found)}개")
+    return 0
+
+
+def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=["check", "clean"])
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--hook", action="store_true")
+    args = parser.parse_args()
+    return check() if args.mode == "check" else clean(args.dry_run, args.hook)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

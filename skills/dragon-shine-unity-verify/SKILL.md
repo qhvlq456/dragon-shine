@@ -26,6 +26,8 @@ unity command console get --caller plugin --skill dragon-shine-unity-verify -- -
 - 종료 코드 2 = 인자 오류(고쳐서 재시도), 6 = 실행 실패 또는 에디터 연결 안 됨.
 - `STATUS_PIPELINE_LOAD_PENDING`이면 사용자에게 유니티 창을 한 번 클릭해 달라고 한다.
 - 작업 중에는 관련 테스트만, 전체는 올리기 직전 한 번.
+- **기다리기:** `tail -f /dev/null`·`sleep infinity` 금지(bash·tail·콘솔 창 호스트가 쌓임, 훅이 막음). `unity status --until-ready`나 `timeout 초 unity …` 상태 조회를 쓰고, 몇 초 쉬기는 `python -c "import time; time.sleep(5)"`.
+- **끝나면 정리:** 안 쓰는 bash·tail·콘솔 창 호스트를 남기지 않는다. `python <dragon-shine-planning 폴더>/guard/process_guard.py clean`(훅이 자동으로도 함).
 
 ## 1-1. 워크트리로 나눠 일할 때
 배치 모드는 매번 유니티를 새로 띄워 느리다(큰 프로젝트는 10분 이상). 각 세션이 **자기 워크트리로 에디터를 한 번 열어 두고**(`unity open --project-path <워크트리>` 또는 Unity Hub) 1장 방법을 쓴다.

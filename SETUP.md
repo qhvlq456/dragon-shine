@@ -67,3 +67,15 @@ python <이 폴더>\guard\install.py --remove       # 빼기
 - 턴이 끝날 때(Stop) 영어 문장이 남아 있으면 한 번 막고 해당 언어로 다시 보고하게 한다.
 - 위반은 `~/.claude/.language-guard/violations.log`에 쌓인다. 잠시 끄기: 환경변수 `LANGUAGE_GUARD_OFF=1`. 지난 기록 점검: `python guard/language_guard.py scan --transcript <세션.jsonl>`.
 
+## 8. 프로세스 지킴이 (Claude Code, 윈도우 권장)
+끝나지 않는 대기 명령(`tail -f /dev/null`) 하나 때문에 bash·tail이 하루에 750개 넘게 쌓였다(2026-12-11). 글 대신 훅으로 막는다.
+```powershell
+python <이 폴더>\guard\install_process_guard.py            # 넣기
+python <이 폴더>\guard\install_process_guard.py --status   # 확인
+python <이 폴더>\guard\install_process_guard.py --remove   # 빼기
+python <이 폴더>\guard\process_guard.py clean              # 안 쓰는 bash·tail 지금 종료(--dry-run은 세기만)
+```
+- 명령·부르는 셸 스크립트·새로 쓰는 셸 스크립트에 `tail -f /dev/null`이나 `sleep infinity`가 있으면 실행 전에 막는다(PreToolUse).
+- 턴이 끝날 때(Stop, 10분에 한 번) 안 쓰는 `tail -f /dev/null`(10분 넘음)과 부모 없는 Claude bash(2시간 넘고 자식 없음)를 종료한다. 살아 있는 세션이 부모인 bash와 다른 프로그램은 건드리지 않는다.
+- 콘솔 창 호스트(conhost)는 주인인 bash·tail이 끝나면 함께 사라진다. 직접 죽이면 붙어 있는 다른 프로그램까지 꺼질 수 있어 훅이 자동으로 종료하지 않는다.
+- 잠시 끄기: 환경변수 `PROCESS_GUARD_OFF=1`.

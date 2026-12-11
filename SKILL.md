@@ -21,7 +21,7 @@ description: 유니티 게임 계획·진행 관리 모드(어느 AI든). 마일
 | `references/command-center.md` | 자식 세션을 만들고 닫고 비울 때, 일을 나눌 때(5·6장) |
 | `references/skill-planning.md`, `skill-anatomy.md`, `skill-decisions.md`, `ai-dev-method.md` | 스킬 추가·정리·고치기 |
 | `references/agents.md`, `make-it-yours.md` | AI별 사용법, 다른 프로젝트로 옮기기 |
-| `pane/`, `guard/` | Claude Code 패널, 언어 지킴이 훅(SETUP.md 7장) |
+| `pane/`, `guard/` | Claude Code 패널, 언어 지킴이·프로세스 지킴이 훅(SETUP.md 7·8장) |
 
 `shine.py`는 `python <스킬 폴더>/scripts/shine.py`의 줄임이다.
 
