@@ -1,0 +1,96 @@
+# dragon-shine 사용법
+
+내 스킬(`dragon-shine-*`)을 언제, 어떻게 쓰는지 한 장으로 정리한 문서다. 설치·환경 문제는 [SETUP.md](SETUP.md), 스킬 내부 규칙은 각 `SKILL.md`를 본다.
+
+## 1. 스킬 한눈에 보기
+| 스킬 | 하는 일 | 부르는 법 | 원본 위치 |
+|---|---|---|---|
+| `dragon-shine-planning` | 마일스톤·Phase·항목 상태, 확인이 필요한 것, 자식 세션 현황을 문서로 관리하고 패널로 보여 줌 | "다음 뭐 해?", "어디까지 했어?", "계획 세워", "이건 나중에", `/dragon-shine-planning` | 이 저장소 루트 |
+| `dragon-shine-lean` | 토큰을 아끼는 작업 규칙 | "토큰 아껴", `/dragon-shine-lean` | `lean/` |
+| `dragon-shine-sdd-tdd` | 기능 개발·버그 수정: 로직은 테스트로, 표현은 화면 캡처로 | "만들어줘", "구현해줘", "고쳐줘" | `skills/` |
+| `dragon-shine-unity-verify` | 컴파일·테스트 실행과 증거 | "테스트 돌려", "검증해" | `skills/` |
+| `dragon-shine-unity-code-review` | 새 눈으로 C# 리뷰 | "리뷰해줘" | `skills/` |
+| `dragon-shine-game-qa` | 직접 플레이하며 버그·성능 점검 | "QA 해줘", "출시 전 점검" | `skills/` |
+| `dragon-shine-hd2d-asset-pipeline` | 2D 도트·이펙트 제작 규격 | 도트·이펙트 작업 | `skills/` |
+| 마일스톤 패널 | 채팅 오른쪽에 로드맵·Phase·자식 세션 표시 | 채팅 입력창에 `/shine` | `pane/` |
+| 언어 지킴이 | 사용자에게 보이는 글에 영어 문장이 섞이면 경고·차단 | 설치 후 자동 | `guard/` |
+
+모든 스킬은 부르면 알아서 진행하고, 끝에 추천·제안을 고르게 한다(`references/auto-run.md`).
+
+이름 규칙: 내 스킬은 모두 `dragon-shine-`로 시작한다.
+
+## 2. 하루 흐름
+1. **새 세션을 열면:** "dragon-shine-planning 켜줘"라고 말한다. AI가 환경 점검(`doctor.py`), 규칙 검사(`shine.py check`), 패널 열기를 한다.
+2. **이어서 일할 때:** "어디까지 했어?" → 진행률, 지금 Phase, 남은 항목과 이유, 확인이 필요한 것을 짧게 듣는다.
+3. **기능을 만들 때:** "○○ 만들어줘" → `dragon-shine-sdd-tdd`가 짧은 스펙을 쓰고 바로 만든다.
+4. **자식 세션이 끝나면(자동):** 메인이 git으로 결과를 확인하고 패널의 세션 표와 확인 목록을 고친다.
+5. **대화가 길어지면:** 기능 하나가 끝난 때에 `/compact 다음 할 일·결정·세션·커밋만 남겨`로 직접 압축한다(lean 1장).
+
+## 3. 말로 부르는 법
+| 이렇게 말하면 | 결과 |
+|---|---|
+| "다음 뭐 해?", "이어서 해" | 문서와 git 기록을 맞춰 보고 다음 항목을 진행 |
+| "마일스톤 보여줘" | 패널 또는 `shine.py show` 표 |
+| "M2 계획 세워" | 대안 2~3개 비교 → 방향 확인 → `docs/milestones/M2-*.md` |
+| "이건 나중에" | 로드맵 "나중에 할 일"에 이유와 함께 기록 |
+| "분야별 세션으로 나눠", "메인이 지휘해" | 지휘 모드(`references/command-center.md`) |
+| "스킬 만들어줘", "스킬 정리해줘" | 겹침 점검 → 확장·병합·새로 추가 판정을 먼저 보여 줌 |
+| "토큰 아껴" | lean 규칙 적용 |
+| "세션 정리", "세션 너무 많아" | planning의 세션 규칙(command-center 5장) 적용 |
+| "패널 열어줘" | AI가 `open_pane` 도구로 오른쪽 패널을 엶 |
+
+## 4. 명령어 (`shine.py`)
+`python <스킬 폴더>/scripts/shine.py <명령>`. 설치했으면 `<스킬 폴더>` = `~/.claude/skills/dragon-shine-planning`.
+
+| 명령 | 용도 | 예 |
+|---|---|---|
+| `show [대상]` | 로드맵·마일스톤 보기 | `show`, `show M1` |
+| `check` | 문서 형식 규칙 검사(위반 0이어야 함) | `check` |
+| `now "일" --why "이유"` | 지금 하는 한 가지 | `now "041 Red" --why "045 반영됨"` |
+| `log "변화"` | 최근 변화 한 줄 추가 | `log "인벤토리 목업 확정"` |
+| `need add/remove/clear "글"` | 사용자 확인 목록 | `need add "영입소 목업 확인"` |
+| `session 이름 --title --state --summary` | 자식 세션 상태 | `session battle --state "working (050)"` |
+| `init --project "이름"` | 새 프로젝트 뼈대 | `init --project "MyGame"` |
+
+다른 스크립트: `doctor.py --root <프로젝트>`(환경 점검), `skill_audit.py --root <프로젝트> --propose "설명"`(스킬 겹침 후보).
+
+세션 운영(`python <스킬 폴더>/scripts/crew.py <명령>`):
+| 명령 | 용도 | 예 |
+|---|---|---|
+| `name-check 이름` | 이름 규칙 검사(영어 한 단어, 겹치면 `_기능`) | `name-check growth_inventory` |
+| `lock take/free/show --file F --who 세션` | 하나뿐인 에디터 차례(30분 넘으면 주인에게 물음) | `lock take --file <프로젝트>/Temp/editor.lock --who growth` |
+| `worktree check 폴더` | 세션을 닫기 전 점검(커밋 안 한 변경, 앞선 커밋) | `worktree check .claude/worktrees/growth` |
+| `worktree rename 폴더 역할` | 브랜치 `claude/역할` + 폴더 이동(커밋 유지) | `worktree rename .claude/worktrees/ui-ux-design-1f0703 uiux` |
+
+## 5. 지휘 구조 (메인 + 자식)
+- 메인 1(지휘·병합 관문) + 분야 자식 최대 4(예: 전투·성장·UI/UX·밸런스). 새 자식 세션은 만들지 않고, 일은 기존 세션에 메시지로 보낸다.
+- 자식은 자기 브랜치에서 커밋하고, 전체 테스트 통과 후 `git push origin HEAD:main`(빨리 감기)으로 올린다.
+- 세션 사이 메시지: 첫 줄에 결론, 10줄 이내, 로그 원문 대신 경로와 숫자.
+- 한 세션에서 권한이 거부된 작업을 다른 세션이 대신 하지 않는다. 사용자에게 넘긴다.
+- 유니티 에디터가 하나뿐인 프로젝트는 차례를 지킨다: 테스트 전에 `crew.py lock take`, push가 끝나면 `lock free`.
+- 이름: 워크트리·브랜치는 역할 영어 한 단어(`growth`·`battle`·`uiux`·`balance`, 브랜치 `claude/<이름>`), 겹치면 `_기능`.
+- 세션 갈아 끼우기(폴더 이름 바꾸기·재시작): 재개 메모 → `worktree check` → 보관 → `worktree rename` → 새 세션(`cwd`는 역슬래시 실제 경로). 새 세션 시작은 사용자가 채팅에서 말한 턴에서만 된다. 자세히는 `references/command-center.md` 6장.
+
+## 6. 마일스톤 패널
+- **열기:** 채팅 입력창(터미널이 아님)에 `/shine`. 또는 AI에게 "패널 열어줘".
+- **보는 법:** 탭(M1~Mn·나중에 할 일)을 눌러 전환한다. Phase 제목을 누르면 펼치고 접는다. 결정 기록과 지난 변화도 눌러서 펼친다.
+- **읽는 파일:** 로드맵·마일스톤 문서(커밋됨) + 상태 파일(메인만 씀, git 제외). 4초마다 다시 읽는다.
+
+## 7. 문제 해결
+| 증상 | 원인 | 해결 |
+|---|---|---|
+| `/shine`이 PowerShell 오류를 냄 | 터미널에 입력함 | Claude 채팅 입력창에 입력 |
+| 채팅창에서도 `/shine`이 "없는 명령" | 앱을 다시 시작하면 세션의 모드 폴더(`~/.claude/dev-mods/<세션 id>/`)가 바뀌어 패널 모드가 옛 폴더에 남음 | AI에게 "패널 모드 다시 불러와"라고 말한다. AI가 `plugin-authoring` 스킬을 불러 새 폴더로 모드를 복사하고, "모드를 켤까요?" 창이 뜨면 **Turn them on** |
+| 패널 맨 위 빨간 경고 | 상태 JSON 형식이 깨짐 | 메인 세션에 "상태 파일 고쳐"라고 말함 |
+| `shine.py check` 위반 | 문서 형식(⬜/🟡/✅, `— 왜:`, `완료 조건:`)이 어긋남 | 위반 줄을 고친 뒤 다시 검사 |
+| 사용자 글에 영어 경고 | 언어 지킴이가 잡음 | 다음 줄부터 한국어로. 기록은 `~/.claude/.language-guard/violations.log` |
+| 새 세션 시작이 "다른 표기" 오류 | `cwd`에 슬래시 경로를 줌 | `D:\Proj\.claude\worktrees\growth`처럼 역슬래시 실제 경로 |
+| 새 세션 시작이 막힘 | 다른 세션 메시지로 시작된 턴 | 사용자가 채팅에서 "시작해"라고 말한 턴에서 다시 시작 |
+| 워크트리 옮기기 Permission denied | 그 폴더를 쓰는 프로세스(세션·에디터)가 있음 | 세션을 보관하고 에디터를 닫은 뒤 `crew.py worktree rename` |
+| 스킬이 목록에 안 보임 | 링크(junction)가 없음 | `python tools/install.py` |
+
+## 8. 스킬을 고칠 때
+- 이 저장소에서만 고치고 커밋한다. 프로젝트 쪽은 링크라 손대지 않는다.
+- 고친 뒤 `python -m unittest discover -s tests`가 통과해야 한다.
+- 형식을 바꾸면 `scripts/shine.py`와 `pane/hooks/register.tsx`를 함께 고친다.
+- 새 스킬 판정은 `references/skill-decisions.md`에 한 줄 남긴다.

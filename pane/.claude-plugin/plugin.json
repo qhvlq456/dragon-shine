@@ -1,0 +1,6 @@
+{
+  "name": "dragon-shine-planning-pane",
+  "version": "1.0.0",
+  "description": "dragon-shine-planning: 로드맵(M1~Mn)·지금 마일스톤의 Phase 진행·자식 세션 상태를 채팅 옆 패널에 보여 준다(dragon-shine-planning 스킬).",
+  "types": "./types/index.d.ts"
+}

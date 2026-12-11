@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+.shine/
+pane/.claude-plugin/types/
+pane/tsconfig.json

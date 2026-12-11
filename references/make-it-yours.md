@@ -1,0 +1,32 @@
+# 다른 프로젝트에서 쓰기 (나만의 스킬로)
+
+이 스킬은 프로젝트 이름·문서 경로를 코드에 박지 않는다. 프로젝트마다 다른 것은 설정 파일 하나에만 있다.
+
+## 1. 옮기기
+0. 환경 점검: `SETUP.md` 0장.
+1. 복사하지 말고 링크로 연결한다: `python tools/install.py`(SETUP.md 4장). 원본을 고치면 모든 프로젝트에 반영된다.
+2. `python <스킬>/scripts/shine.py init --project "게임 이름"` → `shine.config.json`, 로드맵, M1 문서 뼈대가 생긴다. 이미 있는 파일은 건드리지 않는다.
+3. `.gitignore`에 상태 파일 폴더(`/.shine/`)를 추가한다.
+4. `doctor.py --root <프로젝트>`와 `shine.py check`가 통과하는지 본다.
+
+## 2. 설정(`shine.config.json` — 루트, `docs/`, `Docs/` 중 한 곳)
+| 키 | 뜻 | 기본값 |
+|---|---|---|
+| `project` | 패널·보기 맨 위 이름 | My Game |
+| `roadmap` | 로드맵 문서 | docs/ROADMAP.md |
+| `milestonesDir` | 마일스톤 문서 폴더 | docs/milestones |
+| `status` | 지금 할 일·변화·세션(git 제외) | .shine/status.json |
+| `handoff` | 세션 인계 문서 | HANDOFF.md |
+| `rules` | 프로젝트 규칙 문서(있으면 먼저 읽음) | (없음) |
+| `implementSkill` | 구현을 맡기는 스킬 | dragon-shine-sdd-tdd |
+| `ownSkills` | 내 스킬 이름 패턴 | dragon-shine-* |
+| `unityProfile` | 유니티 프로젝트만의 값(예산·아트·QA 시나리오). 유니티 프로젝트면 `init`이 만든다 | docs/UNITY_PROFILE.md |
+
+## 3. 문서 형식(패널·스크립트가 읽는 최소 약속)
+- 로드맵 표 한 줄: `| M1 | ▶ 진행 중 | 주제 | \`docs/milestones/M1-x.md\` |`
+- 로드맵 `## 나중에 할 일` 아래 `- 항목`
+- 마일스톤: `- **한 줄 개념**: …`, `## Phase k — 제목`, `완료 조건: …`, `- ⬜ 항목 — 왜: 이유`
+그 밖의 문장은 자유롭게 써도 된다.
+
+## 4. 바꾸지 말 것
+상태 표기 세 개(⬜/🟡/✅), `— 왜:` 구분자, `완료 조건:` 머리. 패널·스크립트·검사가 이것으로 읽는다. 바꾸려면 `shine.py`와 `pane/hooks/register.tsx`를 함께 고친다.

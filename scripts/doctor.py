@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""dragon-shine-planning 환경 점검 — 이 스킬을 쓰기 전에 환경이 갖춰졌는지 확인한다.
+
+사용법:  python doctor.py [--root 프로젝트_루트]
+각 항목을 [통과]·[경고]·[실패]로 보여 주고, 실패가 하나라도 있으면 종료 코드 1.
+실패 항목마다 고치는 방법을 함께 출력한다(자세한 설치는 SETUP.md).
+파이썬 자체가 없으면 이 파일을 실행할 수 없으므로 먼저 Test-ShineEnvironment.ps1(Windows)이나
+check-environment.sh(macOS·Linux)를 돌린다.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+MIN_PYTHON = (3, 9)
+SKILL_ROOT = Path(__file__).resolve().parent.parent
+CONFIG_CANDIDATES = ("shine.config.json", "docs/shine.config.json", "Docs/shine.config.json")
+REQUIRED_FILES = (
+    "SKILL.md",
+    "scripts/shine.py",
+    "references/build-management.md",
+    "references/templates/ROADMAP.md",
+    "references/templates/M1.md",
+    "pane/.claude-plugin/plugin.json",
+    "pane/hooks/register.tsx",
+)
+
+
+class Report:
+    def __init__(self) -> None:
+        self.failed = 0
+        self.warned = 0
+
+    def ok(self, text: str) -> None:
+        print(f"[통과] {text}")
+
+    def warn(self, text: str, fix: str) -> None:
+        self.warned += 1
+        print(f"[경고] {text}\n       → {fix}")
+
+    def fail(self, text: str, fix: str) -> None:
+        self.failed += 1
+        print(f"[실패] {text}\n       → {fix}")
+
+
+def check_python(report: Report) -> None:
+    version = sys.version_info
+    label = f"파이썬 {version.major}.{version.minor}.{version.micro} ({sys.executable})"
+    if version < MIN_PYTHON:
+        report.fail(label, f"{MIN_PYTHON[0]}.{MIN_PYTHON[1]} 이상을 설치한다(SETUP.md 1장).")
+        return
+    report.ok(label)
+
+
+def check_encoding(report: Report) -> None:
+    try:
+        "🐉✅🟡⬜".encode(sys.stdout.encoding or "ascii")
+        report.ok(f"출력 인코딩 {sys.stdout.encoding}(이모지·한글 출력 가능)")
+    except (UnicodeEncodeError, LookupError):
+        report.warn(
+            f"출력 인코딩 {sys.stdout.encoding}에서 이모지가 깨질 수 있음",
+            "shine.py는 스스로 UTF-8로 바꾸지만, 다른 스크립트를 위해 환경 변수 PYTHONUTF8=1을 권장(SETUP.md 2장).",
+        )
+
+
+def check_tool(report: Report, name: str, required: bool, fix: str) -> None:
+    path = shutil.which(name)
+    if path is None:
+        (report.fail if required else report.warn)(f"{name} 없음", fix)
+        return
+    try:
+        out = subprocess.run([name, "--version"], capture_output=True, text=True, timeout=20)
+        version = (out.stdout or out.stderr).strip().splitlines()[0] if (out.stdout or out.stderr) else "버전 알 수 없음"
+    except (OSError, subprocess.SubprocessError):
+        version = "버전 확인 실패"
+    report.ok(f"{name}: {version}")
+
+
+def check_skill_files(report: Report) -> None:
+    missing = [f for f in REQUIRED_FILES if not (SKILL_ROOT / f).is_file()]
+    if missing:
+        report.fail(f"스킬 파일 없음: {', '.join(missing)}", f"{SKILL_ROOT}를 저장소에서 다시 받는다(git pull 또는 git clone).")
+        return
+    report.ok(f"스킬 파일 {len(REQUIRED_FILES)}개 ({SKILL_ROOT})")
+
+
+def check_project(report: Report, root: Path) -> None:
+    config_path = next((root / c for c in CONFIG_CANDIDATES if (root / c).is_file()), None)
+    if config_path is None:
+        report.warn(
+            f"프로젝트 설정 없음({root})",
+            f'새 프로젝트면: python "{SKILL_ROOT / "scripts" / "shine.py"}" init --project "이름"',
+        )
+        return
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        report.fail(f"설정 형식 오류 {config_path}: {error}", "JSON 문법을 고친다(쉼표·따옴표).")
+        return
+    report.ok(f"프로젝트 설정 {config_path.relative_to(root)} (이름: {config.get('project', '?')})")
+    roadmap = root / config.get("roadmap", "docs/ROADMAP.md")
+    if roadmap.is_file():
+        report.ok(f"로드맵 {roadmap.relative_to(root)}")
+    else:
+        report.fail(f"로드맵 없음: {roadmap}", "shine.py init 으로 뼈대를 만들거나 설정의 roadmap 경로를 고친다.")
+    status_dir = config.get("status", ".shine/status.json").split("/")[0]
+    ignore = root / ".gitignore"
+    if ignore.is_file() and status_dir not in ignore.read_text(encoding="utf-8"):
+        report.warn(f"상태 폴더 {status_dir}가 .gitignore에 없음", f".gitignore에 /{status_dir}/ 한 줄 추가(상태 파일은 세션마다 바뀜).")
+
+
+def check_link(report: Report, root: Path) -> None:
+    personal = Path.home() / ".claude" / "skills" / "dragon-shine-planning"
+    if personal.exists():
+        report.ok(f"스킬 연결 {personal} (모든 프로젝트)")
+        return
+    for skills in (".agents/skills", ".claude/skills", ".codex/skills", ".cursor/skills"):
+        candidate = root / skills / "dragon-shine-planning"
+        if candidate.exists():
+            report.ok(f"스킬 연결 {skills}/dragon-shine-planning → {os.path.realpath(candidate)}")
+            return
+    report.warn(
+        "dragon-shine 스킬 연결이 없음",
+        f'python "{SKILL_ROOT / "tools" / "install.py"}"  (SETUP.md 4장)',
+    )
+
+
+def check_language_guard(report: Report) -> None:
+    settings = Path.home() / ".claude" / "settings.json"
+    text = settings.read_text(encoding="utf-8") if settings.is_file() else ""
+    if "dragon-shine-language-guard" in text:
+        report.ok("언어 지킴이 훅 설치됨(~/.claude/settings.json)")
+        return
+    report.warn("언어 지킴이 훅 없음 — Claude Code가 진행 안내를 영어로 흘려도 막지 못함",
+                f'python "{SKILL_ROOT / "guard" / "install.py"}" --lang ko  (SETUP.md 7장)')
+
+
+def main(argv: list[str]) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(description="dragon-shine-planning 환경 점검")
+    parser.add_argument("--root", type=Path, default=Path.cwd(), help="점검할 프로젝트 루트(기본: 현재 폴더)")
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    report = Report()
+    print(f"dragon-shine-planning 환경 점검 — 스킬 {SKILL_ROOT} / 프로젝트 {root}\n")
+    check_python(report)
+    check_encoding(report)
+    check_tool(report, "git", True, "git을 설치한다(SETUP.md 1장). 상태 확인과 커밋에 필요.")
+    check_tool(report, "node", False, "Claude Code 패널 타입 검사(tsc)에만 필요. 없어도 shine.py는 동작.")
+    check_tool(report, "claude", False, "Claude Code 패널을 쓸 때만 필요. 다른 AI는 shine.py show로 본다.")
+    check_skill_files(report)
+    check_project(report, root)
+    check_language_guard(report)
+    check_link(report, root)
+    print(f"\n결과: 실패 {report.failed} · 경고 {report.warned}")
+    return 1 if report.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

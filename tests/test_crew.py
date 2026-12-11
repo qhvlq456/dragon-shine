@@ -1,0 +1,132 @@
+"""crew.py(세션 운영 도구) 회귀 테스트. 스킬 폴더에서: python -m unittest discover -s tests"""
+
+from __future__ import annotations
+
+import io
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta
+from pathlib import Path
+
+SKILL = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SKILL / "scripts"))
+
+import crew  # noqa: E402
+
+
+def run(*args: str) -> tuple[int, str]:
+    out = io.StringIO()
+    with redirect_stdout(out):
+        code = crew.main(list(args))
+    return code, out.getvalue()
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class NameTests(unittest.TestCase):
+    def test_one_english_word_passes(self) -> None:
+        self.assertEqual(run("name-check", "growth")[0], 0)
+
+    def test_word_with_feature_suffix_passes(self) -> None:
+        # 겹칠 때 쓰는 형태(사용자 규칙 "중복이면 _기능")
+        self.assertEqual(run("name-check", "growth_inventory")[0], 0)
+
+    def test_random_app_names_fail(self) -> None:
+        # 앱이 지어 주는 이름(형용사-인물-해시)은 역할을 알 수 없다
+        for bad in ("nice-hellman-1d0883", "Growth", "성장", "growth_", "growth_bag_drop"):
+            with self.subTest(bad=bad):
+                self.assertEqual(run("name-check", bad)[0], 1)
+
+
+class LockTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.file = Path(self.temp.name) / "editor.lock"
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def test_take_then_busy_for_other_session(self) -> None:
+        self.assertEqual(run("lock", "take", "--file", str(self.file), "--who", "growth")[0], 0)
+        code, out = run("lock", "take", "--file", str(self.file), "--who", "battle")
+        self.assertEqual(code, 1)
+        self.assertIn("growth", out)
+
+    def test_free_only_by_holder(self) -> None:
+        run("lock", "take", "--file", str(self.file), "--who", "growth")
+        self.assertEqual(run("lock", "free", "--file", str(self.file), "--who", "battle")[0], 1)
+        self.assertTrue(self.file.exists())
+        self.assertEqual(run("lock", "free", "--file", str(self.file), "--who", "growth")[0], 0)
+        self.assertFalse(self.file.exists())
+
+    def test_old_lock_is_reported_stale_not_taken(self) -> None:
+        # 30분이 넘은 잠금은 빼앗지 않고 "주인에게 물어보라"고 알린다(코드 3)
+        old = (datetime.now() - timedelta(minutes=45)).isoformat(timespec="seconds")
+        self.file.write_text(f"growth {old}", encoding="utf-8")
+        code, out = run("lock", "take", "--file", str(self.file), "--who", "battle")
+        self.assertEqual(code, 3)
+        self.assertIn("growth", out)
+        self.assertIn("growth", self.file.read_text(encoding="utf-8"))
+
+    def test_show_free_lock(self) -> None:
+        code, out = run("lock", "show", "--file", str(self.file))
+        self.assertEqual(code, 0)
+        self.assertIn("비어", out)
+
+
+class WorktreeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.repo = Path(self.temp.name) / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "config", "user.email", "t@t")
+        git(self.repo, "config", "user.name", "t")
+        (self.repo / "a.txt").write_text("a", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "첫 커밋")
+        self.old = self.repo / ".claude" / "worktrees" / "nice-hellman-1d0883"
+        git(self.repo, "worktree", "add", "-q", "-b", "claude/nice-hellman-1d0883", str(self.old))
+        (self.old / "b.txt").write_text("b", encoding="utf-8")
+        git(self.old, "add", ".")
+        git(self.old, "commit", "-qm", "브랜치 커밋")
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def test_check_reports_branch_and_commits_ahead(self) -> None:
+        code, out = run("worktree", "check", str(self.old), "--base", "main")
+        self.assertEqual(code, 0)
+        self.assertIn("claude/nice-hellman-1d0883", out)
+        self.assertIn("앞선 커밋 1", out)
+
+    def test_check_fails_on_uncommitted_change(self) -> None:
+        (self.old / "b.txt").write_text("바뀜", encoding="utf-8")
+        self.assertEqual(run("worktree", "check", str(self.old), "--base", "main")[0], 1)
+
+    def test_rename_moves_folder_and_branch_keeping_commits(self) -> None:
+        head = git(self.old, "rev-parse", "HEAD")
+        code, out = run("worktree", "rename", str(self.old), "growth")
+        self.assertEqual(code, 0, out)
+        new = self.old.parent / "growth"
+        self.assertTrue(new.is_dir())
+        self.assertFalse(self.old.exists())
+        self.assertEqual(git(new, "rev-parse", "--abbrev-ref", "HEAD"), "claude/growth")
+        self.assertEqual(git(new, "rev-parse", "HEAD"), head)
+
+    def test_rename_refuses_bad_name_dirty_tree_and_taken_folder(self) -> None:
+        self.assertEqual(run("worktree", "rename", str(self.old), "Growth")[0], 1)
+        (self.old.parent / "growth").mkdir()
+        self.assertEqual(run("worktree", "rename", str(self.old), "growth")[0], 1)
+        (self.old / "b.txt").write_text("바뀜", encoding="utf-8")
+        self.assertEqual(run("worktree", "rename", str(self.old), "battle")[0], 1)
+        self.assertTrue(self.old.is_dir())
+
+
+if __name__ == "__main__":
+    unittest.main()
