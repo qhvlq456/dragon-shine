@@ -60,6 +60,7 @@ SKILL.md의 "흐름" 표가 가리키는 절차 원문. 해당 흐름일 때만 
 
 ### 스킬 자체를 고칠 때
 - 이 스킬은 자기 저장소에서 커밋한다. 프로젝트 저장소에는 링크만 있고 커밋하지 않는다.
+- **저장소는 공개다.** 커밋하는 순간 누구나 본다. 개인 정보·비밀키·비공개 프로젝트 이름과 내용은 문서·커밋 메시지에 적지 않는다(`tests/test_public_safe.py`가 파일을 검사).
 - 고친 뒤 `python -m unittest discover -s tests`(스킬 폴더에서)가 통과해야 한다.
 - 형식(상태 표기·`— 왜:`·`완료 조건:`·로드맵 표)을 바꾸면 `scripts/shine.py`와 `pane/hooks/register.tsx`를 함께 고치고, 테스트(`tests/test_shine.py`)에 새 형식의 경우를 추가한다.
 - 패널은 `claude plugin validate`와 타입 검사(`tsc -p <설치된 모드 폴더>`)를 통과해야 한다.
