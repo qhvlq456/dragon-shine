@@ -26,7 +26,7 @@ unity command console status          # 커서 저장, compilationFailed=false, 
 사용자의 실제 세이브로 테스트하지 않는다(따로 복사하거나 새 세이브).
 
 ## 2. 자동 테스트 (기준선)
-`dragon-shine-unity-verify`로 EditMode 전체 + PlayMode 스모크. 실패가 있으면 QA 전에 먼저 보고.
+`dragon-shine-unity-verify`로 EditMode 전체 + PlayMode 스모크(같은 커밋이 이미 통과했으면 생략). 실패가 있으면 QA 전에 먼저 보고.
 
 ## 3. 플레이 시나리오
 1. 대상 씬을 열고 `unity command editor.playmode start`.
