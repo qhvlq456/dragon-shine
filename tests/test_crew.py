@@ -220,3 +220,12 @@ class PoolTests(WorktreeTests):
         self.assertEqual(run("pool", "take", "--root", root, "--who", "b", *slots)[0], 1)
         self.assertEqual(run("pool", "take", "--root", root, "--who", "check", "--first", *slots)[0], 0)
 
+
+    def test_take_again_returns_held_slot(self) -> None:
+        root = self.make_slots()
+        slots = ("--slots", "pool_a,pool_b")
+        run("pool", "take", "--root", root, "--who", "a", *slots)
+        run("pool", "take", "--root", root, "--who", "b", *slots)
+        code, out = run("pool", "take", "--root", root, "--who", "a", *slots)
+        self.assertEqual(code, 0)
+        self.assertIn("이미 pool_a", out)

@@ -358,6 +358,19 @@ def cmd_pool(args: argparse.Namespace) -> int:
                 return 0
         say(f"[풀] {args.who}가 잡은 자리가 없습니다")
         return 0
+    # take: 이미 잡은 자리가 있으면 줄에 서지 않고 그 자리를 쓴다(잊고 줄 서면 자리가 논다, 2026-12-12 main)
+    for slot in slots:
+        lock, tree = pool_paths(root, slot)
+        if lock.exists() and read_lock(lock)[0] == args.who:
+            leave_queue(root, args.who)
+            if args.branch:
+                blank_editor_scene(tree)
+                moved = git(tree, "checkout", "-q", "--detach", args.branch)
+                if moved.returncode != 0:
+                    say(f"[실패] {args.branch}를 꺼내지 못함: {moved.stderr.strip()}")
+                    return 1
+            say(f"[풀] {args.who}는 이미 {slot}을 잡고 있습니다. 거기서 테스트: {tree} (끝나면 crew.py pool free --who {args.who})")
+            return 0
     # take: 줄 앞사람이 먼저
     if args.first:
         join_queue(root, args.who, first=True)
