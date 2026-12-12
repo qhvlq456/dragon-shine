@@ -4,6 +4,7 @@ name-check 이름          세션·워크트리 이름 규칙(영어 한 단어,
 lock take|free|show      에디터 하나를 여러 세션이 차례로 쓰기
 worktree check 폴더      세션을 닫기 전 점검(커밋 안 한 변경, 앞선 커밋)
 worktree rename 폴더 역할 브랜치 이름 바꾸기 + 폴더 옮기기(커밋 유지)
+tidy --root 저장소       모든 워크트리 표: 브랜치·안 올린 변경·main에 없는 커밋·유니티 에디터 열림 → 정리 판정
 
 자세한 흐름: references/command-center.md 6장.
 """
@@ -173,6 +174,64 @@ def cmd_worktree(args: argparse.Namespace) -> int:
     return 0
 
 
+def classify(dirty: int, ahead: int | None, editor_open: bool) -> str:
+    """정리 판정(순수 함수). 보관해도 되는지는 남은 작업이 0일 때만."""
+    if dirty:
+        return "커밋 안 한 변경 있음 — 그 세션이 커밋"
+    if ahead is None:
+        return "비교 불가 — 직접 확인"
+    if ahead:
+        return "main에 없는 커밋 있음 — 병합 대기"
+    if editor_open:
+        return "남은 작업 없음 — 에디터 닫고 보관 가능"
+    return "남은 작업 없음 — 보관 가능"
+
+
+def list_worktrees(root: Path) -> list[Path]:
+    out = git(root, "worktree", "list", "--porcelain").stdout
+    return [Path(line[len("worktree "):].strip()) for line in out.splitlines() if line.startswith("worktree ")]
+
+
+def open_editor_projects() -> list[str]:
+    """열린 유니티 에디터의 -projectPath 목록(Windows만, 다른 OS는 빈 목록)."""
+    if os.name != "nt":
+        return []
+    script = ("Get-CimInstance Win32_Process -Filter \"Name='Unity.exe'\" | "
+              "ForEach-Object { $_.CommandLine }")
+    run = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace")
+    paths = []
+    for line in run.stdout.splitlines():
+        found = re.search(r'-projectpath\s+"?([^"]+?)"?(\s+-|$)', line, re.IGNORECASE)
+        if found:
+            paths.append(found.group(1).strip())
+    return paths
+
+
+def same_path(a: str, b: Path) -> bool:
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(str(b)))
+
+
+def cmd_tidy(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    if not (root / ".git").exists():
+        say(f"[실패] 저장소가 아닙니다: {root}")
+        return 1
+    editors = args.editor if args.editor is not None else open_editor_projects()
+    say("| 워크트리 | 브랜치 | 안 올린 변경 | main에 없는 커밋 | 에디터 | 판정 |")
+    say("|---|---|---|---|---|---|")
+    for folder in list_worktrees(root):
+        if not folder.exists():
+            say(f"| {folder.name} | - | - | - | - | 폴더 없음 — `git worktree prune` 대상(사용자 승인) |")
+            continue
+        branch, dirty, ahead = worktree_state(folder, args.base)
+        opened = any(same_path(e, folder) for e in editors)
+        ahead_text = "?" if ahead is None else str(ahead)
+        say(f"| {folder.name} | {branch} | {dirty} | {ahead_text} | {'열림' if opened else '-'} | {classify(dirty, ahead, opened)} |")
+    say(f"[에디터] 열린 유니티 {len(editors)}개")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="dragon-shine 세션 운영 도구")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -195,6 +254,12 @@ def build_parser() -> argparse.ArgumentParser:
     tree.add_argument("--base", default="origin/main")
     tree.add_argument("--prefix", default=DEFAULT_PREFIX)
     tree.set_defaults(func=cmd_worktree)
+
+    tidy = sub.add_parser("tidy")
+    tidy.add_argument("--root", required=True)
+    tidy.add_argument("--base", default="origin/main")
+    tidy.add_argument("--editor", action="append", help="열린 에디터 경로(테스트용, 주면 프로세스를 읽지 않음)")
+    tidy.set_defaults(func=cmd_tidy)
     return parser
 
 

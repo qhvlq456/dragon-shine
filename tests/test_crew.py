@@ -130,3 +130,24 @@ class WorktreeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TidyTests(WorktreeTests):
+    def test_classify_keeps_sessions_with_work(self) -> None:
+        self.assertIn("커밋 안 한", crew.classify(1, 0, False))
+        self.assertIn("병합 대기", crew.classify(0, 2, False))
+        self.assertIn("비교 불가", crew.classify(0, None, False))
+        self.assertIn("보관 가능", crew.classify(0, 0, False))
+        self.assertIn("에디터 닫고", crew.classify(0, 0, True))
+
+    def test_tidy_lists_every_worktree_with_editor_flag(self) -> None:
+        done = self.repo / ".claude" / "worktrees" / "done"
+        git(self.repo, "worktree", "add", "-q", "-b", "claude/done", str(done))
+        code, out = run("tidy", "--root", str(self.repo), "--base", "main", "--editor", str(done))
+        self.assertEqual(code, 0, out)
+        self.assertIn("nice-hellman-1d0883", out)
+        self.assertIn("병합 대기", out)
+        row = next(line for line in out.splitlines() if line.startswith("| done "))
+        self.assertIn("열림", row)
+        self.assertIn("에디터 닫고 보관 가능", row)
+        self.assertIn("열린 유니티 1개", out)
