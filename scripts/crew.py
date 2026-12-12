@@ -283,6 +283,8 @@ def take_slot(root: Path, slot: str, who: str, branch: str | None) -> str | None
     return None
 
 
+LONG_HOLD_MINUTES = 20  # 테스트 한 번(새로 고침·EditMode·씬)이 보통 10~15분
+
 BLANK_SCENE = ("UnityEditor.SceneManagement.EditorSceneManager.NewScene("
                "UnityEditor.SceneManagement.NewSceneSetup.EmptyScene); return 0;")
 
@@ -330,6 +332,10 @@ def cmd_pool(args: argparse.Namespace) -> int:
                 who, when = read_lock(lock)
                 age = age_minutes(when)
                 state = f"{who} 사용 중" + (f" ({age:.0f}분째)" if age is not None else "")
+                if age is not None and age >= LONG_HOLD_MINUTES:
+                    state += f" ⚠ {LONG_HOLD_MINUTES}분 넘음 — 테스트가 도는지 {who}에게 확인, 안 쓰면 free"
+                if who in [w for w, _ in read_queue(root)]:
+                    state += " ⚠ 자리를 잡은 채 줄에도 서 있음(잊은 자리)"
             elif slot == MAIN_SLOT and tree.exists() and tracked_changes(tree):
                 state = "메인 작업 중(바뀐 파일 있음)"
             head = git(tree, "log", "-1", "--format=%h %s").stdout.strip() if tree.exists() else "워크트리 없음"
