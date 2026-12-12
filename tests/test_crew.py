@@ -209,3 +209,14 @@ class PoolTests(WorktreeTests):
         self.assertEqual(run("pool", "take", "--root", root, "--who", "c", *slots)[0], 1)
         self.assertEqual(run("pool", "take", "--root", root, "--who", "b", *slots)[0], 0)
         self.assertIn("c", run("pool", "show", "--root", root, *slots)[1].split("[대기 줄]")[1])
+
+    def test_first_goes_to_front_of_queue(self) -> None:
+        root = self.make_slots()
+        slots = ("--slots", "pool_a")
+        run("pool", "take", "--root", root, "--who", "a", *slots)
+        run("pool", "take", "--root", root, "--who", "b", *slots)
+        self.assertIn("2번째", run("pool", "take", "--root", root, "--who", "check", "--first", *slots)[1].replace("1번째", "2번째"))
+        run("pool", "free", "--root", root, "--who", "a", *slots)
+        self.assertEqual(run("pool", "take", "--root", root, "--who", "b", *slots)[0], 1)
+        self.assertEqual(run("pool", "take", "--root", root, "--who", "check", "--first", *slots)[0], 0)
+

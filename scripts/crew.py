@@ -219,12 +219,14 @@ def write_queue(root: Path, entries: list[tuple[str, datetime | None]]) -> None:
     path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
 
 
-def join_queue(root: Path, who: str) -> int:
-    """줄에 서거나(이미 있으면 시간만 새로) 몇 번째인지 돌려준다(1부터)."""
+def join_queue(root: Path, who: str, first: bool = False) -> int:
+    """줄에 서거나(이미 있으면 시간만 새로) 몇 번째인지 돌려준다(1부터). first = 맨 앞(사용자 확인처럼 급한 일, 메인만)."""
     entries = [(w, t) for w, t in read_queue(root) if w != who]
     old = [w for w, _ in read_queue(root)]
     now = datetime.now()
-    if who in old:
+    if first:
+        entries.insert(0, (who, now))
+    elif who in old:
         entries.insert(old.index(who), (who, now))
     else:
         entries.append((who, now))
@@ -336,6 +338,8 @@ def cmd_pool(args: argparse.Namespace) -> int:
         say(f"[풀] {args.who}가 잡은 자리가 없습니다")
         return 0
     # take: 줄 앞사람이 먼저
+    if args.first:
+        join_queue(root, args.who, first=True)
     waiting = [w for w, _ in read_queue(root)]
     if waiting and waiting[0] != args.who:
         place = join_queue(root, args.who)
@@ -446,6 +450,7 @@ def build_parser() -> argparse.ArgumentParser:
     pool.add_argument("--root", required=True)
     pool.add_argument("--slots", default="pool_a,pool_b,main", help="앞에서부터 잡음. main = 저장소 폴더 자체(바뀐 파일 없을 때만, 풀면 원래 브랜치로)")
     pool.add_argument("--who")
+    pool.add_argument("--first", action="store_true", help="대기 줄 맨 앞에 선다(사용자 확인 같은 급한 일, 메인 세션만)")
     pool.add_argument("--branch", help="그 자리 워크트리에 꺼낼 브랜치·커밋(커밋된 것만 테스트됨)")
     pool.set_defaults(func=cmd_pool)
 
