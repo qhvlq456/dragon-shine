@@ -151,3 +151,18 @@ class TidyTests(WorktreeTests):
         self.assertIn("열림", row)
         self.assertIn("에디터 닫고 보관 가능", row)
         self.assertIn("열린 유니티 1개", out)
+
+
+class PoolTests(WorktreeTests):
+    def test_take_checks_out_branch_and_second_session_gets_next_slot(self) -> None:
+        for slot in ("pool_a", "pool_b"):
+            git(self.repo, "worktree", "add", "-q", "--detach", str(self.repo / ".claude" / "worktrees" / slot), "main")
+        root = str(self.repo)
+        code, out = run("pool", "take", "--root", root, "--who", "skill", "--branch", "claude/nice-hellman-1d0883")
+        self.assertEqual(code, 0, out)
+        self.assertIn("pool_a", out)
+        self.assertTrue((self.repo / ".claude" / "worktrees" / "pool_a" / "b.txt").exists())
+        self.assertIn("pool_b", run("pool", "take", "--root", root, "--who", "meta")[1])
+        self.assertEqual(run("pool", "take", "--root", root, "--who", "equip")[0], 1)
+        run("pool", "free", "--root", root, "--who", "skill")
+        self.assertIn("pool_a", run("pool", "take", "--root", root, "--who", "equip")[1])

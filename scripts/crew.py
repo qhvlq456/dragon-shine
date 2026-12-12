@@ -4,6 +4,7 @@ name-check 이름          세션·워크트리 이름 규칙(영어 한 단어,
 lock take|free|show      에디터 하나를 여러 세션이 차례로 쓰기
 worktree check 폴더      세션을 닫기 전 점검(커밋 안 한 변경, 앞선 커밋)
 worktree rename 폴더 역할 브랜치 이름 바꾸기 + 폴더 옮기기(커밋 유지)
+pool take|free|show       테스트 에디터 풀: 빈 자리를 잡아 그 워크트리에 내 브랜치를 꺼낸다(에디터는 계속 켜 둠)
 tidy --root 저장소       모든 워크트리 표: 브랜치·안 올린 변경·main에 없는 커밋·유니티 에디터 열림 → 정리 판정
 
 자세한 흐름: references/command-center.md 6장.
@@ -174,6 +175,64 @@ def cmd_worktree(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------- 테스트 에디터 풀 ----------
+def pool_paths(root: Path, slot: str) -> tuple[Path, Path]:
+    return root / "Temp" / "editor-pool" / f"{slot}.lock", root / ".claude" / "worktrees" / slot
+
+
+def cmd_pool(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    slots = [s.strip() for s in args.slots.split(",") if s.strip()]
+    if args.action == "show":
+        for slot in slots:
+            lock, tree = pool_paths(root, slot)
+            state = "비어 있음"
+            if lock.exists():
+                who, when = read_lock(lock)
+                age = age_minutes(when)
+                state = f"{who} 사용 중" + (f" ({age:.0f}분째)" if age is not None else "")
+            head = git(tree, "log", "-1", "--format=%h %s").stdout.strip() if tree.exists() else "워크트리 없음"
+            say(f"[풀] {slot}: {state} | {head}")
+        return 0
+    if not args.who:
+        say("[실패] --who(세션 이름)가 필요합니다")
+        return 2
+    if args.action == "free":
+        for slot in slots:
+            lock, _ = pool_paths(root, slot)
+            if lock.exists() and read_lock(lock)[0] == args.who:
+                lock.unlink()
+                say(f"[풀] {slot}을 풂({args.who})")
+                return 0
+        say(f"[풀] {args.who}가 잡은 자리가 없습니다")
+        return 0
+    # take
+    for slot in slots:
+        lock, tree = pool_paths(root, slot)
+        if not tree.exists():
+            continue
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(f"{args.who} {datetime.now().isoformat(timespec='seconds')}")
+        if args.branch:
+            git(tree, "reset", "-q", "--hard")
+            git(tree, "clean", "-qfd", "-e", "Library", "-e", "Temp", "-e", "Logs", "-e", "UserSettings")
+            moved = git(tree, "checkout", "-q", "--detach", args.branch)
+            if moved.returncode != 0:
+                lock.unlink()
+                say(f"[실패] {args.branch}를 꺼내지 못함: {moved.stderr.strip()}")
+                return 1
+        say(f"[풀] {args.who}가 {slot}을 잡음")
+        say(f"테스트: unity test \"{tree}\" (끝나면 crew.py pool free --who {args.who})")
+        return 0
+    say("[풀] 빈 자리가 없습니다. 에디터를 새로 켜지 말고 코드·문서를 쓰다가 다시 시도하세요.")
+    return 1
+
+
 def classify(dirty: int, ahead: int | None, editor_open: bool) -> str:
     """정리 판정(순수 함수). 보관해도 되는지는 남은 작업이 0일 때만."""
     if dirty:
@@ -254,6 +313,14 @@ def build_parser() -> argparse.ArgumentParser:
     tree.add_argument("--base", default="origin/main")
     tree.add_argument("--prefix", default=DEFAULT_PREFIX)
     tree.set_defaults(func=cmd_worktree)
+
+    pool = sub.add_parser("pool")
+    pool.add_argument("action", choices=["take", "free", "show"])
+    pool.add_argument("--root", required=True)
+    pool.add_argument("--slots", default="pool_a,pool_b")
+    pool.add_argument("--who")
+    pool.add_argument("--branch", help="그 자리 워크트리에 꺼낼 브랜치·커밋(커밋된 것만 테스트됨)")
+    pool.set_defaults(func=cmd_pool)
 
     tidy = sub.add_parser("tidy")
     tidy.add_argument("--root", required=True)
