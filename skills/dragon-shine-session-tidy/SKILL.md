@@ -11,7 +11,8 @@ description: 지휘 모드에서 자식 세션·워크트리·유니티 에디�
 ## 1. 현황 모으기 (읽기만)
 1. `list_sessions {"linked": true}` → 세션마다 이름·제목·상태·브랜치·마지막 활동.
 2. `python <dragon-shine>/scripts/crew.py tidy --root <저장소>` → 워크트리마다 안 올린 변경·main에 없는 커밋·에디터 열림·판정, 열린 유니티 수.
-3. 마일스톤 문서(`shine.py show`)에서 분야마다 남은 ⬜·🟡 항목.
+3. 워크트리 이름: `crew.py name-check <이름>`이 실패하는 것(앱이 붙인 꼬리)은 command-center 6-2로 옮긴다(커밋·재개 메모 → 보관 → `worktree rename` → 새 세션).
+4. 마일스톤 문서(`shine.py show`)에서 분야마다 남은 ⬜·🟡 항목.
 
 ## 2. 판정 (세션마다 하나)
 | 판정 | 조건 | 할 일 |
