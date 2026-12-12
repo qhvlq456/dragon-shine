@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -273,12 +274,31 @@ def take_slot(root: Path, slot: str, who: str, branch: str | None) -> str | None
     else:
         git(tree, "reset", "-q", "--hard")
         git(tree, "clean", "-qfd", "-e", "Library", "-e", "Temp", "-e", "Logs", "-e", "UserSettings")
+    blank_editor_scene(tree)
     moved = git(tree, "checkout", "-q", "--detach", branch)
     if moved.returncode != 0:
         lock.unlink()
         lock.with_suffix(".home").unlink(missing_ok=True)
         return f"{branch}를 꺼내지 못함: {moved.stderr.strip()}"
     return None
+
+
+BLANK_SCENE = ("UnityEditor.SceneManagement.EditorSceneManager.NewScene("
+               "UnityEditor.SceneManagement.NewSceneSetup.EmptyScene); return 0;")
+
+
+def blank_editor_scene(tree: Path) -> None:
+    """브랜치를 바꾸기 전에 그 폴더의 에디터에 빈 씬을 연다.
+    열린 씬 파일이 밖에서 바뀌면 에디터가 확인 창을 띄워 멈추기 때문이다(2026-12-12 pool_a).
+    에디터가 없거나 응답이 없으면 그냥 넘어간다."""
+    unity = shutil.which("unity")
+    if not unity or not (tree / "Library").is_dir():
+        return
+    try:
+        subprocess.run([unity, "command", "script", "eval", BLANK_SCENE, "--project-path", str(tree)],
+                       capture_output=True, timeout=30)
+    except (subprocess.TimeoutExpired, OSError):
+        return
 
 
 def free_slot(root: Path, slot: str) -> str | None:
@@ -290,6 +310,7 @@ def free_slot(root: Path, slot: str) -> str | None:
         if changed:
             return f"메인에 바뀐 파일 {changed}개 — 결과를 내 워크트리로 옮긴 뒤 `git -C {tree} checkout -- .` 하고 다시 free"
         home = home_file.read_text(encoding="utf-8").strip()
+        blank_editor_scene(tree)
         back = git(tree, "checkout", "-q", home)
         if back.returncode != 0:
             return f"메인을 {home}로 돌리지 못함: {back.stderr.strip()}"
