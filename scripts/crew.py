@@ -177,7 +177,7 @@ def cmd_worktree(args: argparse.Namespace) -> int:
 
 # ---------- 테스트 에디터 풀 ----------
 def pool_paths(root: Path, slot: str) -> tuple[Path, Path]:
-    return root / "Temp" / "editor-pool" / f"{slot}.lock", root / ".claude" / "worktrees" / slot
+    return root / ".git" / "editor-pool" / f"{slot}.lock", root / ".claude" / "worktrees" / slot
 
 
 def cmd_pool(args: argparse.Namespace) -> int:
@@ -227,6 +227,7 @@ def cmd_pool(args: argparse.Namespace) -> int:
                 say(f"[실패] {args.branch}를 꺼내지 못함: {moved.stderr.strip()}")
                 return 1
         say(f"[풀] {args.who}가 {slot}을 잡음")
+        say("먼저 에디터 새로 고침: unity command script eval \"UnityEditor.AssetDatabase.Refresh(); return 0;\" → 컴파일 끝날 때까지 기다린 뒤 테스트")
         say(f"테스트: unity test \"{tree}\" (끝나면 crew.py pool free --who {args.who})")
         return 0
     say("[풀] 빈 자리가 없습니다. 에디터를 새로 켜지 말고 코드·문서를 쓰다가 다시 시도하세요.")
