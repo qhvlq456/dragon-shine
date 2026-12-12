@@ -4,7 +4,7 @@ name-check 이름          세션·워크트리 이름 규칙(영어 한 단어,
 lock take|free|show      에디터 하나를 여러 세션이 차례로 쓰기
 worktree check 폴더      세션을 닫기 전 점검(커밋 안 한 변경, 앞선 커밋)
 worktree rename 폴더 역할 브랜치 이름 바꾸기 + 폴더 옮기기(커밋 유지)
-pool take|free|show       테스트 에디터 풀: 빈 자리를 잡아 그 워크트리에 내 브랜치를 꺼낸다(에디터는 계속 켜 둠)
+pool take|free|show|leave 테스트 에디터 풀(pool_a·pool_b·main): 빈 자리를 잡아 내 브랜치를 꺼낸다. 없으면 대기 줄, 잡고 풀 때 패널 기록
 tidy --root 저장소       모든 워크트리 표: 브랜치·안 올린 변경·main에 없는 커밋·유니티 에디터 열림 → 정리 판정
 
 자세한 흐름: references/command-center.md 6장.
@@ -176,8 +176,124 @@ def cmd_worktree(args: argparse.Namespace) -> int:
 
 
 # ---------- 테스트 에디터 풀 ----------
+POOL_DIR = (".git", "editor-pool")
+MAIN_SLOT = "main"
+QUEUE_STALE_MINUTES = 10
+
+
 def pool_paths(root: Path, slot: str) -> tuple[Path, Path]:
-    return root / ".git" / "editor-pool" / f"{slot}.lock", root / ".claude" / "worktrees" / slot
+    lock = root.joinpath(*POOL_DIR) / f"{slot}.lock"
+    tree = root if slot == MAIN_SLOT else root / ".claude" / "worktrees" / slot
+    return lock, tree
+
+
+def queue_path(root: Path) -> Path:
+    return root.joinpath(*POOL_DIR) / "queue.txt"
+
+
+def read_queue(root: Path) -> list[tuple[str, datetime | None]]:
+    """대기 줄(순서대로). 오래 다시 시도하지 않은 이름은 빠진다."""
+    path = queue_path(root)
+    if not path.exists():
+        return []
+    entries = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        who, _, stamp = line.partition(" ")
+        try:
+            when = datetime.fromisoformat(stamp.strip())
+        except ValueError:
+            when = None
+        age = age_minutes(when)
+        if age is not None and age >= QUEUE_STALE_MINUTES:
+            continue
+        entries.append((who, when))
+    return entries
+
+
+def write_queue(root: Path, entries: list[tuple[str, datetime | None]]) -> None:
+    path = queue_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [f"{who} {(when or datetime.now()).isoformat(timespec='seconds')}" for who, when in entries]
+    path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+
+
+def join_queue(root: Path, who: str) -> int:
+    """줄에 서거나(이미 있으면 시간만 새로) 몇 번째인지 돌려준다(1부터)."""
+    entries = [(w, t) for w, t in read_queue(root) if w != who]
+    old = [w for w, _ in read_queue(root)]
+    now = datetime.now()
+    if who in old:
+        entries.insert(old.index(who), (who, now))
+    else:
+        entries.append((who, now))
+    write_queue(root, entries)
+    return [w for w, _ in entries].index(who) + 1
+
+
+def leave_queue(root: Path, who: str) -> None:
+    write_queue(root, [(w, t) for w, t in read_queue(root) if w != who])
+
+
+def announce(root: Path, text: str) -> None:
+    """다른 세션이 보도록 패널 기록에 남긴다(shine 설정이 있는 프로젝트만)."""
+    if not any((root / where / "shine.config.json").exists() for where in (".", "docs", "Docs")):
+        return
+    shine = Path(__file__).resolve().parent / "shine.py"
+    subprocess.run([sys.executable, str(shine), "--root", str(root), "log", text], capture_output=True)
+
+
+def tracked_changes(tree: Path) -> int:
+    out = git(tree, "status", "--porcelain", "--untracked-files=no").stdout
+    return len([line for line in out.splitlines() if line.strip()])
+
+
+def take_slot(root: Path, slot: str, who: str, branch: str | None) -> str | None:
+    """자리 하나를 잡아 브랜치를 꺼낸다. 잡으면 None, 못 잡으면 이유(빈 문자열 = 이미 사용 중)."""
+    lock, tree = pool_paths(root, slot)
+    if not tree.exists():
+        return ""
+    if slot == MAIN_SLOT and tracked_changes(tree):
+        return ""
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return ""
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(f"{who} {datetime.now().isoformat(timespec='seconds')}")
+    if not branch:
+        return None
+    if slot == MAIN_SLOT:
+        home = git(tree, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        lock.with_suffix(".home").write_text(home, encoding="utf-8")
+    else:
+        git(tree, "reset", "-q", "--hard")
+        git(tree, "clean", "-qfd", "-e", "Library", "-e", "Temp", "-e", "Logs", "-e", "UserSettings")
+    moved = git(tree, "checkout", "-q", "--detach", branch)
+    if moved.returncode != 0:
+        lock.unlink()
+        lock.with_suffix(".home").unlink(missing_ok=True)
+        return f"{branch}를 꺼내지 못함: {moved.stderr.strip()}"
+    return None
+
+
+def free_slot(root: Path, slot: str) -> str | None:
+    """자리를 푼다. 메인 자리는 원래 브랜치로 돌린다. 못 풀면 이유."""
+    lock, tree = pool_paths(root, slot)
+    home_file = lock.with_suffix(".home")
+    if slot == MAIN_SLOT and home_file.exists():
+        changed = tracked_changes(tree)
+        if changed:
+            return f"메인에 바뀐 파일 {changed}개 — 결과를 내 워크트리로 옮긴 뒤 `git -C {tree} checkout -- .` 하고 다시 free"
+        home = home_file.read_text(encoding="utf-8").strip()
+        back = git(tree, "checkout", "-q", home)
+        if back.returncode != 0:
+            return f"메인을 {home}로 돌리지 못함: {back.stderr.strip()}"
+        home_file.unlink()
+    lock.unlink()
+    return None
 
 
 def cmd_pool(args: argparse.Namespace) -> int:
@@ -191,46 +307,56 @@ def cmd_pool(args: argparse.Namespace) -> int:
                 who, when = read_lock(lock)
                 age = age_minutes(when)
                 state = f"{who} 사용 중" + (f" ({age:.0f}분째)" if age is not None else "")
+            elif slot == MAIN_SLOT and tree.exists() and tracked_changes(tree):
+                state = "메인 작업 중(바뀐 파일 있음)"
             head = git(tree, "log", "-1", "--format=%h %s").stdout.strip() if tree.exists() else "워크트리 없음"
             say(f"[풀] {slot}: {state} | {head}")
+        waiting = [w for w, _ in read_queue(root)]
+        say("[대기 줄] " + (" → ".join(waiting) if waiting else "없음"))
         return 0
     if not args.who:
         say("[실패] --who(세션 이름)가 필요합니다")
         return 2
+    if args.action == "leave":
+        leave_queue(root, args.who)
+        say(f"[대기 줄] {args.who} 빠짐")
+        return 0
     if args.action == "free":
         for slot in slots:
             lock, _ = pool_paths(root, slot)
             if lock.exists() and read_lock(lock)[0] == args.who:
-                lock.unlink()
+                reason = free_slot(root, slot)
+                if reason:
+                    say(f"[실패] {reason}")
+                    return 1
                 say(f"[풀] {slot}을 풂({args.who})")
+                waiting = [w for w, _ in read_queue(root)]
+                announce(root, f"풀 {slot} 빔({args.who} 끝)" + (f", 다음 차례 {waiting[0]}" if waiting else ""))
                 return 0
         say(f"[풀] {args.who}가 잡은 자리가 없습니다")
         return 0
-    # take
+    # take: 줄 앞사람이 먼저
+    waiting = [w for w, _ in read_queue(root)]
+    if waiting and waiting[0] != args.who:
+        place = join_queue(root, args.who)
+        say(f"[대기] 앞에 {waiting[0]}가 있습니다. {args.who}는 {place}번째. 코드·문서를 쓰다가 몇 분 뒤 다시 take")
+        return 1
     for slot in slots:
-        lock, tree = pool_paths(root, slot)
-        if not tree.exists():
+        reason = take_slot(root, slot, args.who, args.branch)
+        if reason == "":
             continue
-        lock.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            continue
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(f"{args.who} {datetime.now().isoformat(timespec='seconds')}")
-        if args.branch:
-            git(tree, "reset", "-q", "--hard")
-            git(tree, "clean", "-qfd", "-e", "Library", "-e", "Temp", "-e", "Logs", "-e", "UserSettings")
-            moved = git(tree, "checkout", "-q", "--detach", args.branch)
-            if moved.returncode != 0:
-                lock.unlink()
-                say(f"[실패] {args.branch}를 꺼내지 못함: {moved.stderr.strip()}")
-                return 1
+        if reason:
+            say(f"[실패] {reason}")
+            return 1
+        leave_queue(root, args.who)
+        _, tree = pool_paths(root, slot)
         say(f"[풀] {args.who}가 {slot}을 잡음")
         say("먼저 에디터 새로 고침: unity command script eval \"UnityEditor.AssetDatabase.Refresh(); return 0;\" → 컴파일 끝날 때까지 기다린 뒤 테스트")
-        say(f"테스트: unity test \"{tree}\" (끝나면 crew.py pool free --who {args.who})")
+        say(f"테스트는 열린 에디터에 보낸다(unity test 일괄 실행은 열린 에디터와 충돌): {tree} (끝나면 crew.py pool free --who {args.who})")
+        announce(root, f"풀 {slot}: {args.who} 사용 시작" + (f"({args.branch})" if args.branch else ""))
         return 0
-    say("[풀] 빈 자리가 없습니다. 에디터를 새로 켜지 말고 코드·문서를 쓰다가 다시 시도하세요.")
+    place = join_queue(root, args.who)
+    say(f"[대기] 빈 자리가 없습니다. {args.who}는 대기 줄 {place}번째. 에디터를 새로 켜지 말고 코드·문서를 쓰다가 몇 분 뒤 다시 take")
     return 1
 
 
@@ -316,9 +442,9 @@ def build_parser() -> argparse.ArgumentParser:
     tree.set_defaults(func=cmd_worktree)
 
     pool = sub.add_parser("pool")
-    pool.add_argument("action", choices=["take", "free", "show"])
+    pool.add_argument("action", choices=["take", "free", "show", "leave"])
     pool.add_argument("--root", required=True)
-    pool.add_argument("--slots", default="pool_a,pool_b")
+    pool.add_argument("--slots", default="pool_a,pool_b,main", help="앞에서부터 잡음. main = 저장소 폴더 자체(바뀐 파일 없을 때만, 풀면 원래 브랜치로)")
     pool.add_argument("--who")
     pool.add_argument("--branch", help="그 자리 워크트리에 꺼낼 브랜치·커밋(커밋된 것만 테스트됨)")
     pool.set_defaults(func=cmd_pool)

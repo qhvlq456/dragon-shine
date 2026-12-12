@@ -163,6 +163,49 @@ class PoolTests(WorktreeTests):
         self.assertIn("pool_a", out)
         self.assertTrue((self.repo / ".claude" / "worktrees" / "pool_a" / "b.txt").exists())
         self.assertIn("pool_b", run("pool", "take", "--root", root, "--who", "meta")[1])
-        self.assertEqual(run("pool", "take", "--root", root, "--who", "equip")[0], 1)
+        two = ("--slots", "pool_a,pool_b")
+        self.assertEqual(run("pool", "take", "--root", root, "--who", "equip", *two)[0], 1)
         run("pool", "free", "--root", root, "--who", "skill")
-        self.assertIn("pool_a", run("pool", "take", "--root", root, "--who", "equip")[1])
+        self.assertIn("pool_a", run("pool", "take", "--root", root, "--who", "equip", *two)[1])
+
+    def make_slots(self) -> str:
+        for slot in ("pool_a", "pool_b"):
+            git(self.repo, "worktree", "add", "-q", "--detach", str(self.repo / ".claude" / "worktrees" / slot), "main")
+        return str(self.repo)
+
+    def test_main_is_last_slot_and_returns_to_its_branch(self) -> None:
+        root = self.make_slots()
+        run("pool", "take", "--root", root, "--who", "a")
+        run("pool", "take", "--root", root, "--who", "b")
+        code, out = run("pool", "take", "--root", root, "--who", "battle", "--branch", "claude/nice-hellman-1d0883")
+        self.assertEqual(code, 0, out)
+        self.assertIn("main", out)
+        self.assertTrue((self.repo / "b.txt").exists())
+        self.assertEqual(run("pool", "free", "--root", root, "--who", "battle")[0], 0)
+        self.assertEqual(git(self.repo, "rev-parse", "--abbrev-ref", "HEAD"), "main")
+        self.assertFalse((self.repo / "b.txt").exists())
+
+    def test_main_with_changes_is_not_taken_and_not_freed_dirty(self) -> None:
+        root = self.make_slots()
+        run("pool", "take", "--root", root, "--who", "a")
+        run("pool", "take", "--root", root, "--who", "b")
+        (self.repo / "a.txt").write_text("메인 작업 중", encoding="utf-8")
+        self.assertEqual(run("pool", "take", "--root", root, "--who", "c")[0], 1)
+        git(self.repo, "checkout", "--", ".")
+        run("pool", "leave", "--root", root, "--who", "c")
+        run("pool", "take", "--root", root, "--who", "c", "--branch", "claude/nice-hellman-1d0883")
+        (self.repo / "b.txt").write_text("테스트 결과", encoding="utf-8")
+        code, out = run("pool", "free", "--root", root, "--who", "c")
+        self.assertEqual(code, 1, out)
+        self.assertIn("바뀐 파일", out)
+
+    def test_queue_keeps_order(self) -> None:
+        root = self.make_slots()
+        slots = ("--slots", "pool_a")
+        run("pool", "take", "--root", root, "--who", "a", *slots)
+        self.assertIn("1번째", run("pool", "take", "--root", root, "--who", "b", *slots)[1])
+        self.assertIn("2번째", run("pool", "take", "--root", root, "--who", "c", *slots)[1])
+        run("pool", "free", "--root", root, "--who", "a", *slots)
+        self.assertEqual(run("pool", "take", "--root", root, "--who", "c", *slots)[0], 1)
+        self.assertEqual(run("pool", "take", "--root", root, "--who", "b", *slots)[0], 0)
+        self.assertIn("c", run("pool", "show", "--root", root, *slots)[1].split("[대기 줄]")[1])
