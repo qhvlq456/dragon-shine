@@ -274,7 +274,11 @@ def take_slot(root: Path, slot: str, who: str, branch: str | None) -> str | None
     else:
         git(tree, "reset", "-q", "--hard")
         git(tree, "clean", "-qfd", "-e", "Library", "-e", "Temp", "-e", "Logs", "-e", "UserSettings")
-    blank_editor_scene(tree)
+    blocked = blank_editor_scene(tree)
+    if blocked:
+        lock.unlink()
+        lock.with_suffix(".home").unlink(missing_ok=True)
+        return f"{branch}를 꺼내지 않음: {blocked}"
     moved = git(tree, "checkout", "-q", "--detach", branch)
     if moved.returncode != 0:
         lock.unlink()
@@ -289,18 +293,31 @@ BLANK_SCENE = ("UnityEditor.SceneManagement.EditorSceneManager.NewScene("
                "UnityEditor.SceneManagement.NewSceneSetup.EmptyScene); return 0;")
 
 
-def blank_editor_scene(tree: Path) -> None:
-    """브랜치를 바꾸기 전에 그 폴더의 에디터에 빈 씬을 연다.
+def blank_editor_scene(tree: Path) -> str | None:
+    """브랜치를 바꾸기 전에 그 폴더의 에디터에 빈 씬을 연다. 못 열면 이유(그때는 브랜치를 바꾸지 않는다).
     열린 씬 파일이 밖에서 바뀌면 에디터가 확인 창을 띄워 멈추기 때문이다(2026-12-12 pool_a).
-    에디터가 없거나 응답이 없으면 그냥 넘어간다."""
+    2026-12-13: 에디터가 바빠 30초 안에 답하지 않으면 그냥 넘어가 브랜치를 바꿨고, main·pool_a가 확인 창에 멈췄다.
+    그 폴더에 켜진 에디터가 없으면 넘어간다."""
     unity = shutil.which("unity")
-    if not unity or not (tree / "Library").is_dir():
-        return
+    if not unity:
+        return None
     try:
-        subprocess.run([unity, "command", "script", "eval", BLANK_SCENE, "--project-path", str(tree)],
-                       capture_output=True, timeout=30)
+        listing = subprocess.run([unity, "status"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30).stdout
     except (subprocess.TimeoutExpired, OSError):
-        return
+        return "unity status가 답하지 않음"
+    here = os.path.normcase(os.path.normpath(str(tree)))
+    if not any(os.path.normcase(os.path.normpath(line.split("\t")[2])) == here
+               for line in listing.splitlines() if line.count("\t") >= 3):
+        return None
+    try:
+        done = subprocess.run([unity, "command", "script", "eval", BLANK_SCENE, "--project-path", str(tree),
+                               "--timeout", "120"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=150)
+    except (subprocess.TimeoutExpired, OSError):
+        return "에디터가 빈 씬 열기에 답하지 않음(확인 창이 떠 있는지 메인에 알림)"
+    if done.returncode != 0:
+        return f"에디터가 빈 씬을 열지 못함: {(done.stderr or done.stdout).strip()[-200:]}"
+    return None
 
 
 def free_slot(root: Path, slot: str) -> str | None:
@@ -312,7 +329,9 @@ def free_slot(root: Path, slot: str) -> str | None:
         if changed:
             return f"메인에 바뀐 파일 {changed}개 — 결과를 내 워크트리로 옮긴 뒤 `git -C {tree} checkout -- .` 하고 다시 free"
         home = home_file.read_text(encoding="utf-8").strip()
-        blank_editor_scene(tree)
+        blocked = blank_editor_scene(tree)
+        if blocked:
+            return f"메인을 {home}로 돌리지 않음: {blocked}"
         back = git(tree, "checkout", "-q", home)
         if back.returncode != 0:
             return f"메인을 {home}로 돌리지 못함: {back.stderr.strip()}"
@@ -370,7 +389,10 @@ def cmd_pool(args: argparse.Namespace) -> int:
         if lock.exists() and read_lock(lock)[0] == args.who:
             leave_queue(root, args.who)
             if args.branch:
-                blank_editor_scene(tree)
+                blocked = blank_editor_scene(tree)
+                if blocked:
+                    say(f"[실패] {args.branch}를 꺼내지 않음: {blocked}")
+                    return 1
                 moved = git(tree, "checkout", "-q", "--detach", args.branch)
                 if moved.returncode != 0:
                     say(f"[실패] {args.branch}를 꺼내지 못함: {moved.stderr.strip()}")
