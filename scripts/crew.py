@@ -292,6 +292,8 @@ def take_slot(root: Path, slot: str, who: str, branch: str | None) -> str | None
 
 LONG_HOLD_MINUTES = 20  # 테스트 한 번(새로 고침·EditMode·씬)이 보통 10~15분
 
+TEST_TIMEOUT_SECONDS = 3600
+
 BLANK_SCENE = ("UnityEditor.SceneManagement.EditorSceneManager.NewScene("
                "UnityEditor.SceneManagement.NewSceneSetup.EmptyScene); return 0;")
 
@@ -380,10 +382,6 @@ def run_pool_test(root: Path, slots: list[str], who: str, test_args: str) -> int
         lock, tree = pool_paths(root, slot)
         if not (lock.exists() and read_lock(lock)[0] == who):
             continue
-        blocked = blank_editor_scene(tree)
-        if blocked:
-            say(f"[실패] 테스트 전 빈 씬 열기: {blocked}")
-            return 1
         unity = shutil.which("unity")
         if not unity:
             say("[실패] unity 명령을 찾지 못함")
@@ -392,8 +390,16 @@ def run_pool_test(root: Path, slots: list[str], who: str, test_args: str) -> int
         if stale:
             say(f"[실패] 테스트 전 새로 고침·컴파일: {stale}")
             return 1
+        # 빈 씬은 새로 고침 뒤에 연다. 새로 고침·씬 빌드가 씬을 다시 더럽히면 테스트 시작 때
+        # "Scene(s) Have Been Modified" 창이 떠 에디터가 멈췄다(2026-12-13 메인 자리).
+        blocked = blank_editor_scene(tree)
+        if blocked:
+            say(f"[실패] 테스트 전 빈 씬 열기: {blocked}")
+            return 1
         # 열린 에디터에 보낸다. `unity test`는 새 에디터를 띄우려다 "이미 열려 있음"으로 실패한다(2026-12-13).
-        cmd = [unity, "command", "test", "run", *shlex.split(test_args), "--project-path", str(tree)]
+        # 전체 EditMode는 10분을 넘는다: 기본 600초 제한에 걸려 결과를 못 받았다(2026-12-13).
+        extra = [] if "--timeout" in test_args else ["--timeout", str(TEST_TIMEOUT_SECONDS)]
+        cmd = [unity, "command", "test", "run", *shlex.split(test_args), *extra, "--project-path", str(tree)]
         return subprocess.run(cmd).returncode
     say(f"[실패] {who}가 잡은 자리가 없습니다(먼저 pool take)")
     return 1
