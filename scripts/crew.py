@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -341,6 +342,28 @@ def free_slot(root: Path, slot: str) -> str | None:
     return None
 
 
+def run_pool_test(root: Path, slots: list[str], who: str, test_args: str) -> int:
+    """잡은 자리에서 빈 씬을 저장 없이 연 뒤 unity test를 돌린다.
+    2026-12-13: 빌드가 중간에 실패해 저장 안 된 Untitled 씬이 남으면, 테스트 시작 때 에디터가
+    "Scene(s) Have Been Modified" 창을 띄워 멈췄다(사용자가 매번 눌러야 했음). 테스트 직전에 항상 버린다."""
+    for slot in slots:
+        lock, tree = pool_paths(root, slot)
+        if not (lock.exists() and read_lock(lock)[0] == who):
+            continue
+        blocked = blank_editor_scene(tree)
+        if blocked:
+            say(f"[실패] 테스트 전 빈 씬 열기: {blocked}")
+            return 1
+        unity = shutil.which("unity")
+        if not unity:
+            say("[실패] unity 명령을 찾지 못함")
+            return 1
+        cmd = [unity, "test", *shlex.split(test_args), str(tree)]
+        return subprocess.run(cmd).returncode
+    say(f"[실패] {who}가 잡은 자리가 없습니다(먼저 pool take)")
+    return 1
+
+
 def cmd_pool(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     slots = [s.strip() for s in args.slots.split(",") if s.strip()]
@@ -373,6 +396,8 @@ def cmd_pool(args: argparse.Namespace) -> int:
         leave_queue(root, args.who)
         say(f"[대기 줄] {args.who} 빠짐")
         return 0
+    if args.action == "test":
+        return run_pool_test(root, slots, args.who, args.test_args or "")
     if args.action == "free":
         for slot in slots:
             lock, _ = pool_paths(root, slot)
@@ -512,7 +537,8 @@ def build_parser() -> argparse.ArgumentParser:
     tree.set_defaults(func=cmd_worktree)
 
     pool = sub.add_parser("pool")
-    pool.add_argument("action", choices=["take", "free", "show", "leave"])
+    pool.add_argument("action", choices=["take", "free", "show", "leave", "test"])
+    pool.add_argument("--test-args", help='test에서 unity test에 넘길 인자, 예: "--mode EditMode --filter UiFinish"')
     pool.add_argument("--root", required=True)
     pool.add_argument("--slots", default="pool_a,pool_b", help="앞에서부터 잡음. 저장소 폴더(main)는 패널 원본이라 기본에서 뺌(2026-12-13), 메인 세션만 --slots main으로 씀")
     pool.add_argument("--who")
