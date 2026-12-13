@@ -343,6 +343,9 @@ def free_slot(root: Path, slot: str) -> str | None:
 def cmd_pool(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     slots = [s.strip() for s in args.slots.split(",") if s.strip()]
+    # 잡기만 --slots 순서를 따른다. 보기·풀기·떠나기는 기본에서 빠진 main 자리도 본다(메인 세션이 --slots main으로 잡은 자리).
+    if args.action != "take" and MAIN_SLOT not in slots:
+        slots.append(MAIN_SLOT)
     if args.action == "show":
         for slot in slots:
             lock, tree = pool_paths(root, slot)
