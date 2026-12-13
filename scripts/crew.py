@@ -297,12 +297,13 @@ def blank_editor_scene(tree: Path) -> str | None:
     """브랜치를 바꾸기 전에 그 폴더의 에디터에 빈 씬을 연다. 못 열면 이유(그때는 브랜치를 바꾸지 않는다).
     열린 씬 파일이 밖에서 바뀌면 에디터가 확인 창을 띄워 멈추기 때문이다(2026-12-12 pool_a).
     2026-12-13: 에디터가 바빠 30초 안에 답하지 않으면 그냥 넘어가 브랜치를 바꿨고, main·pool_a가 확인 창에 멈췄다.
-    그 폴더에 켜진 에디터가 없으면 넘어간다."""
+    그 폴더에 켜진 에디터가 없으면 넘어간다.
+    2026-12-13: 에디터 셋이 켜져 있으면 unity status가 30초 가까이 걸려 자리 잡기가 실패했다. 90초까지 기다린다."""
     unity = shutil.which("unity")
     if not unity:
         return None
     try:
-        listing = subprocess.run([unity, "status"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30).stdout
+        listing = subprocess.run([unity, "status"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90).stdout
     except (subprocess.TimeoutExpired, OSError):
         return "unity status가 답하지 않음"
     here = os.path.normcase(os.path.normpath(str(tree)))
