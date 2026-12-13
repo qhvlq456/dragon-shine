@@ -23,7 +23,7 @@ description: 여러 세션이 켜 둔 유니티 에디터 몇 개(pool_a·pool_b
 1. 검증할 것을 **내 브랜치에 커밋**한다(커밋된 것만 꺼내진다).
 2. `crew pool take --root <root> --who <내 세션 이름> --branch <내 브랜치>`
    - `[풀] … 잡음` → 3으로.
-   - `[대기] … N번째` → 줄에 섰다. **기다리지 말고** 다음 코드·문서를 쓰다가 몇 분 뒤 같은 명령을 다시 친다(10분 넘게 다시 안 치면 줄에서 빠진다). 앞사람이 먼저 잡는다.
+   - `[대기] … N번째` → 줄에 섰다. 손으로 다시 치지 않는다(다시 칠 때마다 대화 전체를 다시 읽어 토큰이 샌다). **`crew pool wait --root <root> --who <나> --branch <b>`를 백그라운드로 한 번 걸고** 다음 코드·문서를 쓴다. 자리가 잡히면 그 명령이 끝나며 세션이 깨어난다(기본 60분, 넘으면 다시 건다). 앞사람이 먼저 잡는다.
 3. 에디터 새로 고침 → 컴파일 끝 대기: `unity command script eval "UnityEditor.AssetDatabase.Refresh(); return 0;"`. 브랜치를 바꿔도 에디터는 스스로 새로 읽지 않는다.
 4. 테스트는 `crew.py pool test --root <프로젝트> --who <세션> --test-args "--mode editor --filter X"`로 돌린다. 테스트 직전에 빈 씬을 저장 없이 열어 "Scene(s) Have Been Modified" 창을 막는다(2026-12-13, 사용자가 매번 눌러야 했음). 직접 보낼 때도 **열린 에디터에 보낸다**(`unity cmd test run --mode editor` 등). `unity test` 일괄 실행은 열린 에디터와 충돌한다. 씬 재생성도 여기서.
 5. 에디터가 만든 결과(`.meta`·`Game.unity`·프리팹)를 **내 워크트리로 옮겨 커밋**한다. 풀 폴더에서는 커밋하지 않는다.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import contextlib
 import io
 import subprocess
 import sys
@@ -126,6 +128,27 @@ class WorktreeTests(unittest.TestCase):
         (self.old / "b.txt").write_text("바뀜", encoding="utf-8")
         self.assertEqual(run("worktree", "rename", str(self.old), "battle")[0], 1)
         self.assertTrue(self.old.is_dir())
+
+
+class PoolWaitTests(unittest.TestCase):
+    def args(self) -> argparse.Namespace:
+        return argparse.Namespace(action="wait", root=".", who="t", branch=None, slots="pool_a",
+                                  first=False, test_args=None, wait_minutes=0, poll_seconds=0)
+
+    def test_wait_returns_when_take_succeeds_and_times_out_quietly(self) -> None:
+        real = crew.cmd_pool
+        try:
+            crew.cmd_pool = lambda a: (print("[풀] t가 pool_a를 잡음"), 0)[1] if a.action == "take" else real(a)
+            self.assertEqual(crew.wait_for_slot(self.args()), 0)
+            crew.cmd_pool = lambda a: (print("[대기] 빈 자리 없음"), 1)[1]
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(crew.wait_for_slot(self.args()), 2)
+            self.assertNotIn("빈 자리 없음", out.getvalue())
+            crew.cmd_pool = lambda a: (print("[실패] 꺼내지 못함"), 1)[1]
+            self.assertEqual(crew.wait_for_slot(self.args()), 1)
+        finally:
+            crew.cmd_pool = real
 
 
 if __name__ == "__main__":

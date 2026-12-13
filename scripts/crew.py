@@ -13,6 +13,8 @@ tidy --root 저장소       모든 워크트리 표: 브랜치·안 올린 변�
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import os
 import re
 import shlex
@@ -365,6 +367,28 @@ def run_pool_test(root: Path, slots: list[str], who: str, test_args: str) -> int
     return 1
 
 
+def wait_for_slot(args: argparse.Namespace) -> int:
+    """자리가 날 때까지 조용히 기다렸다가 잡는다(백그라운드 실행용).
+
+    세션이 몇 분마다 take를 다시 부르면 그때마다 대화 전체를 다시 읽어 토큰이 샌다(2026-12-13).
+    이 명령을 백그라운드로 한 번 걸어 두면, 잡히거나 시간이 다 됐을 때만 세션이 깨어난다.
+    """
+    deadline = time.monotonic() + args.wait_minutes * 60
+    take = argparse.Namespace(**{**vars(args), "action": "take"})
+    while True:
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = cmd_pool(take)
+        text = buffer.getvalue()
+        if code == 0 or "[실패]" in text:
+            sys.stdout.write(text)
+            return code
+        if time.monotonic() >= deadline:
+            say(f"[대기] {args.wait_minutes}분 안에 자리가 나지 않음. 대기 줄에는 남아 있음. 다시 pool wait를 걸 것")
+            return 2
+        time.sleep(args.poll_seconds)
+
+
 def cmd_pool(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     slots = [s.strip() for s in args.slots.split(",") if s.strip()]
@@ -399,6 +423,8 @@ def cmd_pool(args: argparse.Namespace) -> int:
         return 0
     if args.action == "test":
         return run_pool_test(root, slots, args.who, args.test_args or "")
+    if args.action == "wait":
+        return wait_for_slot(args)
     if args.action == "free":
         for slot in slots:
             lock, _ = pool_paths(root, slot)
@@ -538,7 +564,9 @@ def build_parser() -> argparse.ArgumentParser:
     tree.set_defaults(func=cmd_worktree)
 
     pool = sub.add_parser("pool")
-    pool.add_argument("action", choices=["take", "free", "show", "leave", "test"])
+    pool.add_argument("action", choices=["take", "free", "show", "leave", "test", "wait"])
+    pool.add_argument("--wait-minutes", type=float, default=60, help="wait: 이 시간 안에 자리가 안 나면 끝냄")
+    pool.add_argument("--poll-seconds", type=float, default=30, help="wait: 다시 볼 간격(사람·AI 턴이 아니라 이 스크립트가 봄)")
     pool.add_argument("--test-args", help='test에서 unity test에 넘길 인자, 예: "--mode editor --filter UiFinish"')
     pool.add_argument("--root", required=True)
     pool.add_argument("--slots", default="pool_a,pool_b", help="앞에서부터 잡음. 저장소 폴더(main)는 패널 원본이라 기본에서 뺌(2026-12-13), 메인 세션만 --slots main으로 씀")
