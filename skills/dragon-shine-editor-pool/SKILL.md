@@ -17,6 +17,7 @@ description: 여러 세션이 켜 둔 유니티 에디터 몇 개(pool_a·pool_b
 | `main` | `<root>` 자체 | 3(마지막) | 메인 폴더에 바뀐 파일이 없을 때만. 비우지 않고 꺼내고, 풀면 원래 브랜치로 돌린다 |
 - 에디터는 계속 켜 둔다. 내 워크트리에 에디터를 새로 켜지 않는다. 에디터 수는 프로젝트 헌법이 정한다.
 - 메인 세션은 사용자 확인처럼 급한 일에 `--first`로 줄 맨 앞에 선다(다른 세션은 쓰지 않음).
+- **메인 자리를 놀리지 않는다.** `main`은 패널 원본이라 다른 세션의 기본 자리에서 빠져 있어, 메인 세션이 안 쓰면 아무도 안 쓴다. `pool show`에 "main: 비어 있음 ⚠ 놀고 있음"이 보이면 메인 세션이 바로 `--who main --slots main --branch <통합 분기>`로 잡아 통합 분기 전체 테스트를 돌린다(2026-12-13: 자리가 좁다며 메인 자리를 비워 둬 시간을 버림). 끝나면 free해 메인 폴더를 원래 브랜치로 되돌린다.
 - 잠금·대기 줄은 `<root>/.git/editor-pool/`(유니티가 비우는 `Temp/` 밖). 손으로 고치지 않는다.
 
 ## 2. 쓰는 순서
@@ -24,7 +25,7 @@ description: 여러 세션이 켜 둔 유니티 에디터 몇 개(pool_a·pool_b
 2. `crew pool take --root <root> --who <내 세션 이름> --branch <내 브랜치>`
    - `[풀] … 잡음` → 3으로.
    - `[대기] … N번째` → 줄에 섰다. 손으로 다시 치지 않는다(다시 칠 때마다 대화 전체를 다시 읽어 토큰이 샌다). **`crew pool wait --root <root> --who <나> --branch <b>`를 백그라운드로 한 번 걸고** 다음 코드·문서를 쓴다. 자리가 잡히면 그 명령이 끝나며 세션이 깨어난다(기본 60분, 넘으면 다시 건다). 앞사람이 먼저 잡는다.
-3. 에디터 새로 고침 → 컴파일 끝 대기: `unity command script eval "UnityEditor.AssetDatabase.Refresh(); return 0;"`. 브랜치를 바꿔도 에디터는 스스로 새로 읽지 않는다.
+3. (새로 고침은 `pool test`가 한다: 브랜치를 꺼낸 뒤 Refresh → 컴파일 끝까지 기다림. 2026-12-13 새로 고침 없이 돌려 옛 코드로 393개 "실패"가 나왔다.) 직접 테스트를 보낼 때만 `unity command script eval "UnityEditor.AssetDatabase.Refresh(); return 0;" --timeout 600` 뒤 `console status`의 compiling false를 확인한다.
 4. 테스트는 `crew.py pool test --root <프로젝트> --who <세션> --test-args "--mode editor --filter X"`로 돌린다. 테스트 직전에 빈 씬을 저장 없이 열어 "Scene(s) Have Been Modified" 창을 막는다(2026-12-13, 사용자가 매번 눌러야 했음). 직접 보낼 때도 **열린 에디터에 보낸다**(`unity cmd test run --mode editor` 등). `unity test` 일괄 실행은 열린 에디터와 충돌한다. 씬 재생성도 여기서.
 5. 에디터가 만든 결과(`.meta`·`Game.unity`·프리팹)를 **내 워크트리로 옮겨 커밋**한다. 풀 폴더에서는 커밋하지 않는다.
 6. 씬 빌더·씬 편집을 돌렸으면, 풀기 전에 에디터에서 저장되지 않은 씬이 없게 한다(빌더 결과를 저장하거나 빈 씬을 연다). 저장 안 된 씬을 남기면 다음 사람이 브랜치를 바꿀 때 "Scene(s) Have Been Modified" 창으로 에디터가 멈춘다(2026-12-13 pool_b). 그다음 풀 폴더의 변경을 되돌린다(메인 자리는 필수: `git -C <root> checkout -- .`). 그다음 `crew pool free --root <root> --who <내 이름>`.

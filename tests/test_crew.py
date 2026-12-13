@@ -237,6 +237,15 @@ class PoolTests(WorktreeTests):
         self.assertEqual(run("pool", "take", "--root", root, "--who", "b", *slots)[0], 0)
         self.assertIn("c", run("pool", "show", "--root", root, *slots)[1].split("[대기 줄]")[1])
 
+    def test_show_warns_idle_main_slot(self) -> None:
+        root = self.make_slots()
+        slots = ("--slots", "pool_a")
+        run("pool", "take", "--root", root, "--who", "a", *slots)
+        run("pool", "take", "--root", root, "--who", "b", *slots)
+        line = [l for l in run("pool", "show", "--root", root, *slots)[1].splitlines() if l.startswith("[풀] main")][0]
+        self.assertIn("놀고 있음", line)
+        self.assertIn("대기 줄", line)
+
     def test_first_goes_to_front_of_queue(self) -> None:
         root = self.make_slots()
         slots = ("--slots", "pool_a")

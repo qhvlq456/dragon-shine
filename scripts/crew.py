@@ -344,6 +344,34 @@ def free_slot(root: Path, slot: str) -> str | None:
     return None
 
 
+REFRESH = "UnityEditor.AssetDatabase.Refresh(); return 0;"
+COMPILE_WAIT_SECONDS = 900
+COMPILE_POLL_SECONDS = 10
+
+
+def refresh_and_compile(unity: str, tree: Path) -> str | None:
+    """브랜치를 꺼낸 뒤 에디터가 새 파일을 읽고 컴파일을 끝낼 때까지 기다린다. 실패면 이유.
+    2026-12-13: 새로 고침 없이 테스트를 보내 옛 코드로 돌아 1,508개 중 393개가 '실패'로 나왔다(메인 자리)."""
+    try:
+        subprocess.run([unity, "command", "script", "eval", REFRESH, "--project-path", str(tree), "--timeout", "600"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=660)
+    except (subprocess.TimeoutExpired, OSError):
+        return "에디터가 새로 고침에 답하지 않음"
+    deadline = time.monotonic() + COMPILE_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            out = subprocess.run([unity, "command", "console", "status", "--project-path", str(tree)], capture_output=True,
+                                 text=True, encoding="utf-8", errors="replace", timeout=120).stdout
+        except (subprocess.TimeoutExpired, OSError):
+            out = ""
+        if '"compilationFailed":true' in out:
+            return "컴파일 실패(console get으로 오류 확인)"
+        if '"compiling":false' in out:
+            return None
+        time.sleep(COMPILE_POLL_SECONDS)
+    return f"{COMPILE_WAIT_SECONDS // 60}분 안에 컴파일이 끝나지 않음"
+
+
 def run_pool_test(root: Path, slots: list[str], who: str, test_args: str) -> int:
     """잡은 자리에서 빈 씬을 저장 없이 연 뒤 unity test를 돌린다.
     2026-12-13: 빌드가 중간에 실패해 저장 안 된 Untitled 씬이 남으면, 테스트 시작 때 에디터가
@@ -359,6 +387,10 @@ def run_pool_test(root: Path, slots: list[str], who: str, test_args: str) -> int
         unity = shutil.which("unity")
         if not unity:
             say("[실패] unity 명령을 찾지 못함")
+            return 1
+        stale = refresh_and_compile(unity, tree)
+        if stale:
+            say(f"[실패] 테스트 전 새로 고침·컴파일: {stale}")
             return 1
         # 열린 에디터에 보낸다. `unity test`는 새 에디터를 띄우려다 "이미 열려 있음"으로 실패한다(2026-12-13).
         cmd = [unity, "command", "test", "run", *shlex.split(test_args), "--project-path", str(tree)]
@@ -409,6 +441,10 @@ def cmd_pool(args: argparse.Namespace) -> int:
                     state += " ⚠ 자리를 잡은 채 줄에도 서 있음(잊은 자리)"
             elif slot == MAIN_SLOT and tree.exists() and tracked_changes(tree):
                 state = "메인 작업 중(바뀐 파일 있음)"
+            elif slot == MAIN_SLOT:
+                state += " ⚠ 놀고 있음 — 메인 세션이 통합 분기 검증에 쓸 것(--who main --slots main)"
+                if read_queue(root):
+                    state += ", 대기 줄이 있으니 지금"
             head = git(tree, "log", "-1", "--format=%h %s").stdout.strip() if tree.exists() else "워크트리 없음"
             say(f"[풀] {slot}: {state} | {head}")
         waiting = [w for w, _ in read_queue(root)]
@@ -473,7 +509,7 @@ def cmd_pool(args: argparse.Namespace) -> int:
         leave_queue(root, args.who)
         _, tree = pool_paths(root, slot)
         say(f"[풀] {args.who}가 {slot}을 잡음")
-        say("먼저 에디터 새로 고침: unity command script eval \"UnityEditor.AssetDatabase.Refresh(); return 0;\" → 컴파일 끝날 때까지 기다린 뒤 테스트")
+        say("테스트는 pool test로(새로 고침·컴파일 대기·빈 씬을 스스로 함)")
         say(f"테스트는 열린 에디터에 보낸다(unity test 일괄 실행은 열린 에디터와 충돌): {tree} (끝나면 crew.py pool free --who {args.who})")
         announce(root, f"풀 {slot}: {args.who} 사용 시작" + (f"({args.branch})" if args.branch else ""))
         return 0
