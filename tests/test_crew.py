@@ -153,6 +153,10 @@ class TidyTests(WorktreeTests):
         self.assertIn("열린 유니티 1개", out)
 
 
+# 저장소 폴더(main) 자리는 잡기 기본에서 빠졌다(2026-12-13). 메인 세션이 --slots로 명시해 잡을 때를 검사한다.
+M = ("--slots", "pool_a,pool_b,main")
+
+
 class PoolTests(WorktreeTests):
     def test_take_checks_out_branch_and_second_session_gets_next_slot(self) -> None:
         for slot in ("pool_a", "pool_b"):
@@ -175,9 +179,9 @@ class PoolTests(WorktreeTests):
 
     def test_main_is_last_slot_and_returns_to_its_branch(self) -> None:
         root = self.make_slots()
-        run("pool", "take", "--root", root, "--who", "a")
-        run("pool", "take", "--root", root, "--who", "b")
-        code, out = run("pool", "take", "--root", root, "--who", "battle", "--branch", "claude/nice-hellman-1d0883")
+        run("pool", "take", "--root", root, "--who", "a", *M)
+        run("pool", "take", "--root", root, "--who", "b", *M)
+        code, out = run("pool", "take", "--root", root, "--who", "battle", *M, "--branch", "claude/nice-hellman-1d0883")
         self.assertEqual(code, 0, out)
         self.assertIn("main", out)
         self.assertTrue((self.repo / "b.txt").exists())
@@ -187,13 +191,13 @@ class PoolTests(WorktreeTests):
 
     def test_main_with_changes_is_not_taken_and_not_freed_dirty(self) -> None:
         root = self.make_slots()
-        run("pool", "take", "--root", root, "--who", "a")
-        run("pool", "take", "--root", root, "--who", "b")
+        run("pool", "take", "--root", root, "--who", "a", *M)
+        run("pool", "take", "--root", root, "--who", "b", *M)
         (self.repo / "a.txt").write_text("메인 작업 중", encoding="utf-8")
-        self.assertEqual(run("pool", "take", "--root", root, "--who", "c")[0], 1)
+        self.assertEqual(run("pool", "take", "--root", root, "--who", "c", *M)[0], 1)
         git(self.repo, "checkout", "--", ".")
         run("pool", "leave", "--root", root, "--who", "c")
-        run("pool", "take", "--root", root, "--who", "c", "--branch", "claude/nice-hellman-1d0883")
+        run("pool", "take", "--root", root, "--who", "c", *M, "--branch", "claude/nice-hellman-1d0883")
         (self.repo / "b.txt").write_text("테스트 결과", encoding="utf-8")
         code, out = run("pool", "free", "--root", root, "--who", "c")
         self.assertEqual(code, 1, out)
