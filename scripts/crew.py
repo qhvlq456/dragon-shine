@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
+import json
 import os
 import re
 import shlex
@@ -347,18 +349,52 @@ def free_slot(root: Path, slot: str) -> str | None:
 
 
 REFRESH = "UnityEditor.AssetDatabase.Refresh(); return 0;"
+RESOLVE_AND_REFRESH = "UnityEditor.PackageManager.Client.Resolve(); UnityEditor.AssetDatabase.Refresh(); return 0;"
 COMPILE_WAIT_SECONDS = 900
 COMPILE_POLL_SECONDS = 10
+TEST_STATUS_POLL_SECONDS = 15
+PLAYMODE_NAMES = {"play": "playmode", "playmode": "playmode", "all": "all"}
 
 
-def refresh_and_compile(unity: str, tree: Path) -> str | None:
+def refresh_code(resolve: bool) -> str:
+    """새로 고침 코드. resolve면 패키지 목록부터 다시 읽는다."""
+    return RESOLVE_AND_REFRESH if resolve else REFRESH
+
+
+def package_fingerprint(tree: Path) -> str:
+    """manifest·lock과 임베디드 패키지(Packages/*/package.json) 내용으로 만든 지문."""
+    digest = hashlib.sha256()
+    packages = tree / "Packages"
+    files = [packages / "manifest.json", packages / "packages-lock.json", *sorted(packages.glob("*/package.json"))]
+    for file in files:
+        if file.exists():
+            digest.update(file.relative_to(tree).as_posix().encode("utf-8"))
+            digest.update(file.read_bytes())
+    return digest.hexdigest()
+
+
+def packages_changed(tree: Path, stamp: Path) -> bool:
+    """지난번 새로 고침 뒤 패키지 구성이 바뀌었는지 보고 지문을 갱신한다.
+    2026-12-14: 새 임베디드 패키지가 든 브랜치를 꺼내면 Refresh만으로는 패키지가 등록되지 않아 CS0246이 났다."""
+    now = package_fingerprint(tree)
+    before = stamp.read_text(encoding="utf-8").strip() if stamp.exists() else ""
+    if now == before:
+        return False
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(now, encoding="utf-8")
+    return True
+
+
+def refresh_and_compile(unity: str, tree: Path, resolve: bool = False) -> str | None:
     """브랜치를 꺼낸 뒤 에디터가 새 파일을 읽고 컴파일을 끝낼 때까지 기다린다. 실패면 이유.
-    2026-12-13: 새로 고침 없이 테스트를 보내 옛 코드로 돌아 1,508개 중 393개가 '실패'로 나왔다(메인 자리)."""
+    2026-12-13: 새로 고침 없이 테스트를 보내 옛 코드로 돌아 1,508개 중 393개가 '실패'로 나왔다(메인 자리).
+    2026-12-14: 코드를 --code 없이 넘겨 eval이 도움말만 찍고 새로 고침이 안 됐다."""
     try:
-        subprocess.run([unity, "command", "script", "eval", REFRESH, "--project-path", str(tree), "--timeout", "600"],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=660)
+        subprocess.run([unity, "command", "script", "eval", "--code", refresh_code(resolve), "--project-path", str(tree),
+                        "--timeout", "600"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=660)
     except (subprocess.TimeoutExpired, OSError):
         return "에디터가 새로 고침에 답하지 않음"
+    time.sleep(COMPILE_POLL_SECONDS)  # 패키지 다시 읽기·컴파일이 시작될 틈
     deadline = time.monotonic() + COMPILE_WAIT_SECONDS
     while time.monotonic() < deadline:
         try:
@@ -366,12 +402,62 @@ def refresh_and_compile(unity: str, tree: Path) -> str | None:
                                  text=True, encoding="utf-8", errors="replace", timeout=120).stdout
         except (subprocess.TimeoutExpired, OSError):
             out = ""
-        if '"compilationFailed":true' in out:
-            return "컴파일 실패(console get으로 오류 확인)"
+        if '"compilationFailed":true' in out and '"compiling":false' in out:
+            return "컴파일 실패(console get --level error로 오류 확인)"
         if '"compiling":false' in out:
             return None
         time.sleep(COMPILE_POLL_SECONDS)
     return f"{COMPILE_WAIT_SECONDS // 60}분 안에 컴파일이 끝나지 않음"
+
+
+def playmode_args(test_args: str) -> tuple[list[str], bool]:
+    """PlayMode(play·playmode·all)면 이름을 맞추고 --async-tests true를 붙인다. (인자, 비동기인지).
+    2026-12-14: PlayMode는 도메인 다시 읽기로 HTTP 요청이 끊겨 동기 실행이 거부됐다."""
+    args = shlex.split(test_args)
+    playmode = False
+    for i, arg in enumerate(args[:-1]):
+        if arg == "--mode" and args[i + 1] in PLAYMODE_NAMES:
+            args[i + 1] = PLAYMODE_NAMES[args[i + 1]]
+            playmode = True
+    if playmode and "--async-tests" not in args:
+        args += ["--async-tests", "true"]
+    return args, playmode
+
+
+def parse_test_status(out: str) -> dict | None:
+    """`unity command test status` 출력에서 끝난 실행의 요약. 아직 돌면 None."""
+    state = re.search(r"^status:\s*(\S+)", out, re.MULTILINE)
+    if state and state.group(1).lower() in ("running", "pending", "starting", "queued"):
+        return None
+    summary = re.search(r"^summary:\s*(\{.*\})\s*$", out, re.MULTILINE)
+    if not summary:
+        return None
+    try:
+        return json.loads(summary.group(1))
+    except ValueError:
+        return None
+
+
+def wait_test_status(unity: str, tree: Path) -> int:
+    """비동기 테스트가 끝날 때까지 받아 통과·실패 수와 실패 이름만 출력한다."""
+    deadline = time.monotonic() + TEST_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        time.sleep(TEST_STATUS_POLL_SECONDS)
+        try:
+            out = subprocess.run([unity, "command", "test", "status", "--project-path", str(tree)], capture_output=True,
+                                 text=True, encoding="utf-8", errors="replace", timeout=120).stdout
+        except (subprocess.TimeoutExpired, OSError):
+            continue  # 플레이 모드 들어갈 때 에디터가 잠깐 답하지 않는다
+        summary = parse_test_status(out)
+        if summary is None:
+            continue
+        failed = summary.get("failed", 0)
+        say(f"[테스트] 전체 {summary.get('total', 0)} · 통과 {summary.get('passed', 0)} · 실패 {failed} · 건너뜀 {summary.get('skipped', 0)}")
+        for name in re.findall(r'"fullName":"([^"]+)","status":"Failed"', out):
+            say(f"  실패: {name}")
+        return 1 if failed else 0
+    say(f"[실패] {TEST_TIMEOUT_SECONDS // 60}분 안에 테스트가 끝나지 않음(unity command test status로 확인)")
+    return 1
 
 
 def run_pool_test(root: Path, slots: list[str], who: str, test_args: str) -> int:
@@ -386,7 +472,10 @@ def run_pool_test(root: Path, slots: list[str], who: str, test_args: str) -> int
         if not unity:
             say("[실패] unity 명령을 찾지 못함")
             return 1
-        stale = refresh_and_compile(unity, tree)
+        resolve = packages_changed(tree, lock.with_suffix(".packages"))
+        if resolve:
+            say("[풀] 패키지 구성이 바뀜 — 패키지부터 다시 읽음")
+        stale = refresh_and_compile(unity, tree, resolve)
         if stale:
             say(f"[실패] 테스트 전 새로 고침·컴파일: {stale}")
             return 1
@@ -398,9 +487,16 @@ def run_pool_test(root: Path, slots: list[str], who: str, test_args: str) -> int
             return 1
         # 열린 에디터에 보낸다. `unity test`는 새 에디터를 띄우려다 "이미 열려 있음"으로 실패한다(2026-12-13).
         # 전체 EditMode는 10분을 넘는다: 기본 600초 제한에 걸려 결과를 못 받았다(2026-12-13).
-        extra = [] if "--timeout" in test_args else ["--timeout", str(TEST_TIMEOUT_SECONDS)]
-        cmd = [unity, "command", "test", "run", *shlex.split(test_args), *extra, "--project-path", str(tree)]
-        return subprocess.run(cmd).returncode
+        args, playmode = playmode_args(test_args)
+        extra = [] if "--timeout" in args or playmode else ["--timeout", str(TEST_TIMEOUT_SECONDS)]
+        cmd = [unity, "command", "test", "run", *args, *extra, "--project-path", str(tree)]
+        if not playmode:
+            return subprocess.run(cmd).returncode
+        started = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if started.returncode != 0:
+            say(f"[실패] PlayMode 시작: {(started.stdout + started.stderr).strip()[:300]}")
+            return 1
+        return wait_test_status(unity, tree)
     say(f"[실패] {who}가 잡은 자리가 없습니다(먼저 pool take)")
     return 1
 

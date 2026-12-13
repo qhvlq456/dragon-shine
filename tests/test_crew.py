@@ -151,6 +151,44 @@ class PoolWaitTests(unittest.TestCase):
             crew.cmd_pool = real
 
 
+class PoolTestHelpersTests(unittest.TestCase):
+    """pool test: PlayMode는 비동기로 보내 결과를 받아 오고, 패키지가 바뀌었을 때만 다시 읽는다(2026-12-14)."""
+
+    def test_playmode_args_get_async(self) -> None:
+        self.assertEqual(crew.playmode_args("--mode playmode --filter X"), (["--mode", "playmode", "--filter", "X", "--async-tests", "true"], True))
+        self.assertEqual(crew.playmode_args("--mode play"), (["--mode", "playmode", "--async-tests", "true"], True))
+        self.assertEqual(crew.playmode_args("--mode all --async-tests true")[1], True)
+        self.assertEqual(crew.playmode_args("--mode editor --filter X"), (["--mode", "editor", "--filter", "X"], False))
+        self.assertEqual(crew.playmode_args(""), ([], False))
+
+    def test_test_status_parse(self) -> None:
+        self.assertIsNone(crew.parse_test_status("status: running\n"))
+        done = 'status: completed\nsummary: {"total":3,"passed":2,"failed":1,"skipped":0,"inconclusive":0}\nresults: []\n'
+        self.assertEqual(crew.parse_test_status(done), {"total": 3, "passed": 2, "failed": 1, "skipped": 0, "inconclusive": 0})
+        self.assertIsNone(crew.parse_test_status('status: running\nsummary: {"total":1,"passed":0,"failed":0}\n'))
+
+    def test_package_stamp_changes_only_with_packages(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            (tree / "Packages" / "com.a").mkdir(parents=True)
+            (tree / "Packages" / "manifest.json").write_text("{}", encoding="utf-8")
+            (tree / "Packages" / "com.a" / "package.json").write_text('{"name":"com.a"}', encoding="utf-8")
+            stamp = tree / "slot.packages"
+            self.assertTrue(crew.packages_changed(tree, stamp), "처음엔 다시 읽는다")
+            self.assertFalse(crew.packages_changed(tree, stamp))
+            (tree / "Assets").mkdir()
+            (tree / "Assets" / "x.cs").write_text("x", encoding="utf-8")
+            self.assertFalse(crew.packages_changed(tree, stamp), "코드만 바뀌면 그대로")
+            (tree / "Packages" / "com.b").mkdir()
+            (tree / "Packages" / "com.b" / "package.json").write_text('{"name":"com.b"}', encoding="utf-8")
+            self.assertTrue(crew.packages_changed(tree, stamp), "새 임베디드 패키지")
+            self.assertFalse(crew.packages_changed(tree, stamp))
+
+    def test_refresh_code_resolves_only_when_asked(self) -> None:
+        self.assertNotIn("Resolve", crew.refresh_code(False))
+        self.assertIn("UnityEditor.PackageManager.Client.Resolve()", crew.refresh_code(True))
+
+
 if __name__ == "__main__":
     unittest.main()
 
