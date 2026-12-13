@@ -358,7 +358,8 @@ def run_pool_test(root: Path, slots: list[str], who: str, test_args: str) -> int
         if not unity:
             say("[실패] unity 명령을 찾지 못함")
             return 1
-        cmd = [unity, "test", *shlex.split(test_args), str(tree)]
+        # 열린 에디터에 보낸다. `unity test`는 새 에디터를 띄우려다 "이미 열려 있음"으로 실패한다(2026-12-13).
+        cmd = [unity, "command", "test", "run", *shlex.split(test_args), "--project-path", str(tree)]
         return subprocess.run(cmd).returncode
     say(f"[실패] {who}가 잡은 자리가 없습니다(먼저 pool take)")
     return 1
@@ -538,7 +539,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pool = sub.add_parser("pool")
     pool.add_argument("action", choices=["take", "free", "show", "leave", "test"])
-    pool.add_argument("--test-args", help='test에서 unity test에 넘길 인자, 예: "--mode EditMode --filter UiFinish"')
+    pool.add_argument("--test-args", help='test에서 unity test에 넘길 인자, 예: "--mode editor --filter UiFinish"')
     pool.add_argument("--root", required=True)
     pool.add_argument("--slots", default="pool_a,pool_b", help="앞에서부터 잡음. 저장소 폴더(main)는 패널 원본이라 기본에서 뺌(2026-12-13), 메인 세션만 --slots main으로 씀")
     pool.add_argument("--who")
