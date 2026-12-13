@@ -510,7 +510,7 @@ def build_parser() -> argparse.ArgumentParser:
     pool = sub.add_parser("pool")
     pool.add_argument("action", choices=["take", "free", "show", "leave"])
     pool.add_argument("--root", required=True)
-    pool.add_argument("--slots", default="pool_a,pool_b,main", help="앞에서부터 잡음. main = 저장소 폴더 자체(바뀐 파일 없을 때만, 풀면 원래 브랜치로)")
+    pool.add_argument("--slots", default="pool_a,pool_b", help="앞에서부터 잡음. 저장소 폴더(main)는 패널 원본이라 기본에서 뺌(2026-12-13), 메인 세션만 --slots main으로 씀")
     pool.add_argument("--who")
     pool.add_argument("--first", action="store_true", help="대기 줄 맨 앞에 선다(사용자 확인 같은 급한 일, 메인 세션만)")
     pool.add_argument("--branch", help="그 자리 워크트리에 꺼낼 브랜치·커밋(커밋된 것만 테스트됨)")
