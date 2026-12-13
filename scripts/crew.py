@@ -501,7 +501,9 @@ def cmd_pool(args: argparse.Namespace) -> int:
     if args.first:
         join_queue(root, args.who, first=True)
     waiting = [w for w, _ in read_queue(root)]
-    if waiting and waiting[0] != args.who:
+    # 대기 줄은 공용 자리(pool_a·pool_b)를 기다리는 줄. 메인 전용 자리만 잡을 때는 줄을 서지 않는다.
+    main_only = slots == [MAIN_SLOT]
+    if waiting and waiting[0] != args.who and not main_only:
         place = join_queue(root, args.who)
         say(f"[대기] 앞에 {waiting[0]}가 있습니다. {args.who}는 {place}번째. 코드·문서를 쓰다가 몇 분 뒤 다시 take")
         return 1
