@@ -4,8 +4,9 @@ export type PlanPhase = { title: string; goal: string; items: PlanItem[] }
 export type RoadmapMilestone = { id: string; status: string; theme: string; doc: string }
 export type ChildSession = { name: string; title: string; state: string; summary: string }
 export type ChangeEntry = { time: string; text: string }
-// 확인이 필요한 것 한 항목. shine.py need add가 번호를 매기고, 패널 체크박스·need check가 checked를 바꾼다.
-export type NeedItem = { id: number; added: string; title: string; how: string; detail: string; checked: boolean }
+// 확인이 필요한 것 한 항목. shine.py need add가 번호를 매기고, 패널 체크박스(토글)·need check가 checked를 바꾼다.
+// files: 자세히에서 보일 그림(png)·html 경로. how·detail 글 속 경로도 패널이 찾아 보인다.
+export type NeedItem = { id: number; added: string; title: string; how: string; detail: string; files: string[]; checked: boolean }
 export type MilestoneStatus = {
   updated: string
   now: string

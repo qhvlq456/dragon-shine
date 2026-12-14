@@ -9,7 +9,7 @@ Claude Code는 패널(pane/)이 같은 문서를 그리지만, 패널이 없는 
   python shine.py check                  문서 규칙 검사(위반 시 종료 코드 1)
   python shine.py now "할 일" --why "이유"   지금 할 일 갱신
   python shine.py log "변화 한 줄"          최근 변화 맨 위에 추가(최대 10개)
-  python shine.py need add "한 줄 요약" --how "확인 방법" [--detail "긴 설명"]
+  python shine.py need add "한 줄 요약" --how "확인 방법" [--detail "긴 설명" | --detail-file 설명.md] [--file 그림.png ...]
   python shine.py need check N | uncheck N | remove N | clear [--checked]
   python shine.py session NAME --title T --state S --summary U | session NAME --remove
   python shine.py init                   설정·로드맵·M1 문서 뼈대 만들기(새 프로젝트)
@@ -255,15 +255,17 @@ def show(plan: Plan, selected: str) -> None:
             print(f"  왜: {status['nowWhy']}")
     for problem in need_problems(status):
         print(f"[문제] {problem}")
-    needs = [] if need_problems(status) else sorted(status.get("needsYou", []), key=lambda n: (n["checked"], n["id"]))
+    needs = [] if need_problems(status) else sorted(status.get("needsYou", []), key=lambda n: n["id"])
     waiting = [s["title"] for s in status.get("sessions", []) if re.search("needs|대기|input", s.get("state", ""), re.I)]
     if needs or waiting:
         left = sum(1 for n in needs if not n["checked"])
         print(f"\n[확인이 필요해요] 남음 {left} · 확인함 {len(needs) - left}")
         for n in needs:
             print(f"  {'☑' if n['checked'] else '☐'} #{n['id']} {n['title']}  ({n['added']})")
-            if n["how"] and not n["checked"]:
+            if n["how"]:
                 print(f"       확인: {n['how']}")
+            for path in n.get("files", []):
+                print(f"       파일: {path}")
         for title in waiting:
             print(f"  ⚠️ {title}: 세션에서 답을 기다립니다")
     print()
@@ -337,11 +339,11 @@ def cmd_log(plan: Plan, text: str) -> None:
 
 
 def need_problems(status: dict) -> list[str]:
-    """needsYou 항목 형식 검사. 항목 = {id, added, title, how, detail, checked}."""
+    """needsYou 항목 형식 검사. 항목 = {id, added, title, how, detail, files, checked}."""
     problems = []
     for index, need in enumerate(status.get("needsYou", [])):
         if not isinstance(need, dict) or not isinstance(need.get("id"), int) or not need.get("title"):
-            problems.append(f"needsYou[{index}]: {{id, added, title, how, detail, checked}} 형식이 아닙니다(shine.py need add로 다시 넣기).")
+            problems.append(f"needsYou[{index}]: {{id, added, title, how, detail, files, checked}} 형식이 아닙니다(shine.py need add로 다시 넣기).")
     return problems
 
 
@@ -361,13 +363,23 @@ def cmd_need(plan: Plan, args: argparse.Namespace) -> int:
         if any(n["title"] == title for n in needs):
             print(f"이미 있음: {title}")
             return 0
+        detail = args.detail.strip()
+        if args.detail_file:
+            detail_path = Path(args.detail_file)
+            if not detail_path.is_absolute():
+                detail_path = Path.cwd() / detail_path
+            if not detail_path.is_file():
+                print(f"✗ --detail-file 없음: {args.detail_file}")
+                return 1
+            detail = "\n\n".join(part for part in (detail, detail_path.read_text(encoding="utf-8").strip()) if part)
         number = max((n["id"] for n in needs), default=0) + 1
         needs.append({
             "id": number,
             "added": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
             "title": title,
             "how": args.how.strip(),
-            "detail": args.detail.strip(),
+            "detail": detail,
+            "files": [f.strip() for f in args.file if f.strip()],
             "checked": False,
         })
         print(f"#{number} 추가: {title}")
@@ -449,7 +461,9 @@ def main(argv: list[str]) -> int:
     p_need.add_argument("action", choices=["add", "check", "uncheck", "remove", "clear"])
     p_need.add_argument("text", nargs="?", default="", help="add: 한 줄 요약 / check·uncheck·remove: 번호(여러 개는 '1 3')")
     p_need.add_argument("--how", default="", help="사용자가 직접 확인하는 방법(파일·화면·명령)")
-    p_need.add_argument("--detail", default="", help="긴 설명·추천안·대안(패널에서 접힘)")
+    p_need.add_argument("--detail", default="", help="긴 설명·추천안·대안(패널 '자세히'에 마크다운으로 전부 보임)")
+    p_need.add_argument("--detail-file", default="", help="긴 설명을 파일(마크다운)에서 읽음. --detail 뒤에 붙음")
+    p_need.add_argument("--file", action="append", default=[], help="자세히에서 보일 그림(png)·html 경로(프로젝트 기준). 여러 번 쓸 수 있음")
     p_need.add_argument("--checked", action="store_true", help="clear: 체크한 항목만 지움")
     p_session = sub.add_parser("session")
     p_session.add_argument("name")

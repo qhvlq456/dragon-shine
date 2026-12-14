@@ -111,7 +111,22 @@ class ShineTests(unittest.TestCase):
         needs = self.needs()
         self.assertEqual([(n["id"], n["title"], n["checked"]) for n in needs], [(1, "첫째", False), (2, "둘째", False)])
         self.assertEqual((needs[0]["how"], needs[0]["detail"]), ("화면 보기", "긴 설명"))
+        self.assertEqual(needs[0]["files"], [])
         self.assertRegex(needs[0]["added"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+
+    def test_need_add_reads_detail_file_and_keeps_files(self) -> None:
+        note = self.root / "note.md"
+        note.write_text("## 추천\n- A안\n", encoding="utf-8")
+        code, _ = run(self.root, "need", "add", "시안 고르기", "--detail", "앞말", "--detail-file", str(note),
+                      "--file", "QA/a.png", "--file", "QA/b/index.html#x")
+        self.assertEqual(code, 0)
+        need = self.needs()[0]
+        self.assertEqual(need["detail"], "앞말\n\n## 추천\n- A안")
+        self.assertEqual(need["files"], ["QA/a.png", "QA/b/index.html#x"])
+        _, out = run(self.root, "show")
+        self.assertIn("파일: QA/a.png", out)
+        code, out = run(self.root, "need", "add", "없는 파일", "--detail-file", "없음.md")
+        self.assertEqual(code, 1)
 
     def test_need_add_refuses_long_title(self) -> None:
         code, out = run(self.root, "need", "add", "가" * (shine.NEED_TITLE_MAX + 1))
@@ -125,9 +140,9 @@ class ShineTests(unittest.TestCase):
         run(self.root, "need", "check", "1 3")
         self.assertEqual([n["checked"] for n in self.needs()], [True, False, True])
         _, out = run(self.root, "show")
-        # 체크 안 한 것이 위, 체크한 것은 번호 순으로 아래
-        self.assertLess(out.index("☐ #2"), out.index("☑ #1"))
-        self.assertLess(out.index("☑ #1"), out.index("☑ #3"))
+        # 체크는 토글: 자리를 바꾸지 않고 번호 오름차순 그대로
+        self.assertLess(out.index("☑ #1"), out.index("☐ #2"))
+        self.assertLess(out.index("☐ #2"), out.index("☑ #3"))
         self.assertIn("남음 1 · 확인함 2", out)
         run(self.root, "need", "uncheck", "3")
         run(self.root, "need", "clear", "--checked")

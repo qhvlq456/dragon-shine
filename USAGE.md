@@ -49,8 +49,8 @@
 | `check` | 문서 형식 규칙 검사(위반 0이어야 함) | `check` |
 | `now "일" --why "이유"` | 지금 하는 한 가지 | `now "041 Red" --why "045 반영됨"` |
 | `log "변화"` | 최근 변화 한 줄 추가 | `log "인벤토리 목업 확정"` |
-| `need add "요약" --how "확인 방법" [--detail "긴 설명"]` | 사용자 확인 목록에 번호를 매겨 추가(요약 50자 이내) | `need add "영입소 목업 확인" --how "QA/recruit/index.html 열기"` |
-| `need check/uncheck/remove N` · `need clear [--checked]` | 확인 표시·지우기(패널의 ☐를 눌러도 체크됨) | `need clear --checked` |
+| `need add "요약" --how "확인 방법" [--detail "긴 설명" \| --detail-file 설명.md] [--file 그림.png …]` | 사용자 확인 목록에 번호를 매겨 추가(요약 50자 이내). png는 패널 자세히에 그림으로, html은 열기 링크로 | `need add "영입소 목업 확인" --how "QA/recruit/index.html 열기"` |
+| `need check/uncheck/remove N` · `need clear [--checked]` | 확인 표시·지우기(패널의 ☐를 누르면 체크·해제 토글, 목록에 남음) | `need clear --checked` |
 | `session 이름 --title --state --summary` | 자식 세션 상태 | `session battle --state "working (050)"` |
 | `init --project "이름"` | 새 프로젝트 뼈대 | `init --project "MyGame"` |
 

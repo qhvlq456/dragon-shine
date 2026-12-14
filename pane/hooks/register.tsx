@@ -39,8 +39,16 @@ const toggled = atom({ plugin: 'dragon-shine-planning-pane', key: 'toggled' } as
 
 let lastStamp = ''
 let statusFile = ''
+let rootDir = ''
 
-const NEEDS_DONE_KEY = '확인함'
+// 확인 항목의 그림·html. 경로는 how·detail 글과 files 칸에서 찾는다(상대 경로는 프로젝트 기준).
+const FILE_PATTERN = /(?:[A-Za-z]:[\\/])?[\w.\-\\/가-힣]+\.(?:png|jpe?g|gif|html?)(?:#[\w\-]+)?/giu
+// 한 그림(펼친 칸 전체 합도) 상한. Image는 한 화면에 2 MiB까지라 그보다 작게 잡는다.
+const PICTURE_BUDGET = 1_800_000
+const PICTURE_COLUMNS = 44
+const PICTURE_ROWS = 22
+type Picture = { stamp: string; base64: string; size: number } | { stamp: string; base64: ''; size: number; error: string }
+const pictures = new Map<string, Picture>()
 
 function joinPath(root: string, tail: string): string {
   const sep = root.includes('\\') ? '\\' : '/'
@@ -150,12 +158,13 @@ function parseNeeds(raw: unknown, problems: string[]): NeedItem[] {
       title: String(n.title),
       how: String(n.how ?? ''),
       detail: String(n.detail ?? ''),
+      files: Array.isArray(n.files) ? n.files.map(String) : [],
       checked: n.checked === true,
     })
   })
 
-  // 체크 안 한 것이 위, 각각 번호 오름차순
-  return needs.sort((a, b) => Number(a.checked) - Number(b.checked) || a.id - b.id)
+  // 번호 오름차순. 체크해도 자리를 바꾸지 않는다(토글).
+  return needs.sort((a, b) => a.id - b.id)
 }
 
 function parseStatus(body: string, problems: string[]): MilestoneStatus | null {
@@ -226,6 +235,7 @@ async function load($: EngineInterface): Promise<void> {
   const roadmapPath = joinPath(root, config.roadmap)
   const statusPath = joinPath(root, config.status)
   statusFile = statusPath
+  rootDir = root
   const roadmapBody = await $.fs.read(roadmapPath).catch(() => '')
   const { milestones, later } = parseRoadmap(roadmapBody)
   const docPaths = milestones.filter(m => m.doc).map(m => joinPath(root, m.doc))
@@ -309,6 +319,47 @@ function sessionMark(state: string): string {
 
 const ITEM_MARK: Record<ItemState, string> = { done: '✅', built: '🟡', todo: '⬜' }
 
+function filesOf(n: NeedItem): string[] {
+  const found = [...n.files, ...`${n.how}\n${n.detail}`.matchAll(FILE_PATTERN)].map(m => (typeof m === 'string' ? m : m[0]))
+
+  return [...new Set(found.map(f => f.trim()))]
+}
+
+function absolute(path: string): string {
+  const bare = path.replace(/#.*$/, '')
+
+  return /^([A-Za-z]:[\\/]|[\\/])/.test(bare) ? bare : joinPath(rootDir, bare)
+}
+
+function fileUrl(path: string): string {
+  const anchor = /#.*$/.exec(path)?.[0] ?? ''
+
+  return 'file:///' + encodeURI(absolute(path).replace(/\\/g, '/').replace(/^\/+/, '')) + anchor
+}
+
+const isPicture = (path: string) => /\.(png)$/i.test(path.replace(/#.*$/, ''))
+
+// 펼친 항목의 png만 읽는다. 바뀌지 않았으면 다시 읽지 않는다.
+async function loadPicture($: EngineInterface, path: string): Promise<Picture> {
+  const full = absolute(path)
+  const stat = await $.fs.stat(full).catch(() => undefined)
+  if (!stat) {
+    return { stamp: 'none', base64: '', size: 0, error: '파일 없음' }
+  }
+  const stamp = `${stat.mtimeMs}:${stat.size}`
+  const cached = pictures.get(full)
+  if (cached && cached.stamp === stamp) {
+    return cached
+  }
+  const picture: Picture =
+    stat.size > PICTURE_BUDGET
+      ? { stamp, base64: '', size: stat.size, error: `그림이 커서(${Math.round(stat.size / 1024)}KB) 여기서 못 보임` }
+      : { stamp, base64: ((await $.fs.read(full, { as: 'bytes' })) as { base64: string }).base64, size: stat.size }
+  pictures.set(full, picture)
+
+  return picture
+}
+
 // 체크박스: 상태 파일을 다시 읽어 그 번호의 checked만 바꿔 쓴다(다른 칸은 shine.py가 쓴 그대로).
 async function setChecked($: EngineInterface, id: number, checked: boolean): Promise<void> {
   if (!statusFile) {
@@ -363,15 +414,22 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const elements = $.ui.resolve(e)
+    const { Box, Button, Text } = elements
     const v = await read($, view)
     const picked = await read($, tab)
     const selectedId = picked || v.activeId
     const status = v.status
     const waiting = (status?.sessions ?? []).filter(s => /needs|대기|input/i.test(s.state))
-    const needs = status?.needsYou ?? []
-    const pick = (id: string) => void update($, tab, () => id)
     const flipped = await read($, toggled)
+    const needs = status?.needsYou ?? []
+    const shown: Record<string, Picture> = {}
+    for (const n of needs.filter(item => flipped.includes(`need/${item.id}`))) {
+      for (const path of filesOf(n).filter(isPicture)) {
+        shown[path] = await loadPicture($, path).catch(() => ({ stamp: '', base64: '' as const, size: 0, error: '읽기 실패' }))
+      }
+    }
+    const pick = (id: string) => void update($, tab, () => id)
     const flip = (key: string) =>
       void update($, toggled, keys => (keys.includes(key) ? keys.filter(k => k !== key) : [...keys, key]))
     const changes = status?.changes ?? []
@@ -417,7 +475,7 @@ export const register: Register = on => {
         ) : null}
 
         {needs.length > 0 || waiting.length > 0
-          ? renderNeeds(Box, Button, Text, needs, waiting.map(s => s.title), flipped, flip, (id, checked) =>
+          ? renderNeeds(elements, needs, waiting.map(s => s.title), shown, flipped, flip, (id, checked) =>
               void setChecked($, id, checked).catch(() => undefined),
             )
           : null}
@@ -463,42 +521,85 @@ export const register: Register = on => {
 
 type Elements = ReturnType<EngineInterface['ui']['resolve']>
 
-// 한 항목 = 체크박스 줄(☐ #번호 요약 · 날짜) + 확인 방법 한 줄 + 접힌 자세히. 체크한 것은 아래 칸에 흐리게, 기본 접힘.
+// 한 항목 = 체크박스 줄(☐/☑ #번호 요약 · 날짜) + 확인 방법 + 자세히(설명 전체·그림·html 열기).
+// 체크는 토글: 눌러도 자리를 지키고 표시만 바뀐다(☑·흐림). 순서는 번호 오름차순 그대로.
 function renderNeeds(
-  Box: Elements['Box'],
-  Button: Elements['Button'],
-  Text: Elements['Text'],
+  elements: Elements,
   needs: NeedItem[],
   waiting: string[],
+  shown: Record<string, Picture>,
   flipped: string[],
   flip: (key: string) => void,
   check: (id: number, checked: boolean) => void,
 ) {
-  const open = needs.filter(n => !n.checked)
-  const done = needs.filter(n => n.checked)
-  const doneOpen = flipped.includes(NEEDS_DONE_KEY)
+  const { Box, Button, Image, Link, Markdown, Text } = elements
+  const left = needs.filter(n => !n.checked).length
+  let budget = PICTURE_BUDGET
   const row = (n: NeedItem) => {
     const key = `need/${n.id}`
-    const detailOpen = flipped.includes(key)
+    const open = flipped.includes(key)
+    const files = filesOf(n)
+    const pictureCount = files.filter(isPicture).length
+    const pageCount = files.length - pictureCount
+    const extra = [pictureCount ? `그림 ${pictureCount}` : '', pageCount ? `html ${pageCount}` : ''].filter(Boolean).join('·')
 
     return (
       <Box flexDirection="column">
         <Button key={`check-${n.id}`} onPress={() => check(n.id, !n.checked)}>
-          <Text dimColor={n.checked} strikethrough={n.checked}>
+          <Text dimColor={n.checked}>
             {n.checked ? '☑' : '☐'} <Text bold={!n.checked}>#{n.id}</Text> {n.title}
           </Text>{' '}
           <Text dimColor>{n.added.slice(5)}</Text>
         </Button>
-        {n.how && !n.checked ? <Text color="yellow">{'    '}확인: {n.how}</Text> : null}
-        {n.detail && !n.checked ? (
+        {n.how ? (
+          <Text color={n.checked ? undefined : 'yellow'} dimColor={n.checked}>
+            {'    '}확인: {n.how}
+          </Text>
+        ) : null}
+        {n.detail || files.length > 0 ? (
           <Button key={`detail-${n.id}`} onPress={() => flip(key)}>
             <Text dimColor>
               {'    '}
-              {detailOpen ? '▼ 접기' : '▶ 자세히'}
+              {open ? '▼ 접기' : `▶ 자세히${extra ? ` (${extra})` : ''}`}
             </Text>
           </Button>
         ) : null}
-        {n.detail && detailOpen && !n.checked ? <Text dimColor>{'      '}{n.detail}</Text> : null}
+        {open ? (
+          <Box flexDirection="column" paddingLeft={4}>
+            {n.detail ? <Markdown key={`md-${n.id}`} text={n.detail} /> : null}
+            {files.map(path => {
+              const name = path.replace(/^.*[\\/]/, '')
+              if (!isPicture(path)) {
+                return (
+                  <Text>
+                    🌐 <Link href={fileUrl(path)}>{name} 열기</Link> <Text dimColor>{path}</Text>
+                  </Text>
+                )
+              }
+              const picture = shown[path]
+              const fits = Boolean(picture?.base64) && (picture?.size ?? 0) <= budget
+              const why = picture && 'error' in picture ? picture.error : '한 번에 보일 그림이 많아 생략'
+              if (fits) {
+                budget -= picture?.size ?? 0
+              }
+
+              return (
+                <Box flexDirection="column">
+                  {fits ? (
+                    <Image source={{ png: picture?.base64 ?? '' }} columns={PICTURE_COLUMNS} rows={PICTURE_ROWS} alt={name} />
+                  ) : (
+                    <Text dimColor>
+                      🖼 {why}
+                    </Text>
+                  )}
+                  <Text dimColor>
+                    <Link href={fileUrl(path)}>{name} 원본 열기</Link> {path}
+                  </Text>
+                </Box>
+              )
+            })}
+          </Box>
+        ) : null}
       </Box>
     )
   }
@@ -506,20 +607,12 @@ function renderNeeds(
   return (
     <Box flexDirection="column">
       <Text bold>
-        확인이 필요해요 <Text dimColor>남음 {open.length} · 확인함 {done.length} — ☐를 눌러 체크</Text>
+        확인이 필요해요 <Text dimColor>남음 {left} · 확인함 {needs.length - left} — ☐를 눌러 체크·해제</Text>
       </Text>
-      {open.map(row)}
+      {needs.map(row)}
       {waiting.map(title => (
         <Text color="yellow">⚠️ {title}: 세션에서 답을 기다립니다</Text>
       ))}
-      {done.length > 0 ? (
-        <Button key="needs-done" onPress={() => flip(NEEDS_DONE_KEY)}>
-          <Text dimColor>
-            {doneOpen ? '▼' : '▶'} 확인한 것 {done.length}
-          </Text>
-        </Button>
-      ) : null}
-      {doneOpen ? done.map(row) : null}
     </Box>
   )
 }
