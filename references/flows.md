@@ -44,7 +44,7 @@ SKILL.md의 "흐름" 표가 가리키는 절차 원문. 해당 흐름일 때만 
 
 ### 자식 세션 보고 (메인 세션)
 1. 알림마다 세션 목록과 최근 보고를 읽고 **git 기록으로 확인**한다.
-2. `shine.py session <이름> --title … --state "idle (답 기다림)" --summary "한 줄"`, 결정할 것은 `shine.py need add`, 변화는 `shine.py log`, 지금 일은 `shine.py now "…" --why "…"`.
+2. `shine.py session <이름> --title … --state "idle (답 기다림)" --summary "한 줄"`, 결정·확인할 것은 `shine.py need add "요약" --how "확인 방법"`(형식은 command-center 2장 5), 변화는 `shine.py log`, 지금 일은 `shine.py now "…" --why "…"`.
 3. 자식이 항목을 끝냈는데 마일스톤 문서 상태가 그대로면 그 세션에 요청하거나 직접 고친다. 계획에 없던 일이면 **범위 이탈**로 표시한다.
 4. 사용자 보고: `shine.py show`와 같은 내용을 짧게. 진행률, 지금 Phase, 자식 세션 표, 확인이 필요한 것.
 

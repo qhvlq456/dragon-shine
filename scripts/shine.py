@@ -9,7 +9,8 @@ Claude Code는 패널(pane/)이 같은 문서를 그리지만, 패널이 없는 
   python shine.py check                  문서 규칙 검사(위반 시 종료 코드 1)
   python shine.py now "할 일" --why "이유"   지금 할 일 갱신
   python shine.py log "변화 한 줄"          최근 변화 맨 위에 추가(최대 10개)
-  python shine.py need add "결정할 것" | need clear
+  python shine.py need add "한 줄 요약" --how "확인 방법" [--detail "긴 설명"]
+  python shine.py need check N | uncheck N | remove N | clear [--checked]
   python shine.py session NAME --title T --state S --summary U | session NAME --remove
   python shine.py init                   설정·로드맵·M1 문서 뼈대 만들기(새 프로젝트)
 표준 라이브러리만 쓴다. 출력은 UTF-8.
@@ -41,6 +42,7 @@ STATE_MARKS = ("✅", "🟡", "⬜")
 SHOW_CHANGES = 10  # show 명령이 글로 보여 주는 최근 변화 수
 MAX_CHANGES = 200  # 패널은 처음 5개만 보이고 '지난 기록 전체 보기'로 펼친다
 BAR_CELLS = 26
+NEED_TITLE_MAX = 50  # 확인 항목 요약 길이 상한. 긴 설명은 --detail(패널에서 접힘)
 LATER_HEADING = "나중에 할 일"
 WHY_SPLIT = re.compile(r"\s+—\s*왜:\s*")
 ITEM_LINE = re.compile(r"^\s*-\s+(\S+)\s+(.+)$")
@@ -213,7 +215,7 @@ def check(plan: Plan) -> list[str]:
     status_path = plan.path("status")
     if status_path.is_file():
         try:
-            json.loads(status_path.read_text(encoding="utf-8"))
+            errors += [f"{plan.config['status']}: {p}" for p in need_problems(json.loads(status_path.read_text(encoding="utf-8")))]
         except json.JSONDecodeError as error:
             errors.append(f"{plan.config['status']} 형식 오류: {error}")
     return errors
@@ -251,12 +253,19 @@ def show(plan: Plan, selected: str) -> None:
         print(f"\n[지금 할 일] {status['now']}")
         if status.get("nowWhy"):
             print(f"  왜: {status['nowWhy']}")
-    needs = list(status.get("needsYou", []))
-    needs += [f"{s['title']}: 세션에서 답을 기다립니다" for s in status.get("sessions", []) if re.search("needs|대기|input", s.get("state", ""), re.I)]
-    if needs:
-        print("\n[확인이 필요해요]")
-        for line in needs:
-            print(f"  ⚠️ {line}")
+    for problem in need_problems(status):
+        print(f"[문제] {problem}")
+    needs = [] if need_problems(status) else sorted(status.get("needsYou", []), key=lambda n: (n["checked"], n["id"]))
+    waiting = [s["title"] for s in status.get("sessions", []) if re.search("needs|대기|input", s.get("state", ""), re.I)]
+    if needs or waiting:
+        left = sum(1 for n in needs if not n["checked"])
+        print(f"\n[확인이 필요해요] 남음 {left} · 확인함 {len(needs) - left}")
+        for n in needs:
+            print(f"  {'☑' if n['checked'] else '☐'} #{n['id']} {n['title']}  ({n['added']})")
+            if n["how"] and not n["checked"]:
+                print(f"       확인: {n['how']}")
+        for title in waiting:
+            print(f"  ⚠️ {title}: 세션에서 답을 기다립니다")
     print()
     if target.lower() == "later":
         print(f"[나중에 할 일 {len(plan.later)}]")
@@ -327,17 +336,58 @@ def cmd_log(plan: Plan, text: str) -> None:
     save_status(plan, status)
 
 
-def cmd_need(plan: Plan, action: str, text: str) -> None:
+def need_problems(status: dict) -> list[str]:
+    """needsYou 항목 형식 검사. 항목 = {id, added, title, how, detail, checked}."""
+    problems = []
+    for index, need in enumerate(status.get("needsYou", [])):
+        if not isinstance(need, dict) or not isinstance(need.get("id"), int) or not need.get("title"):
+            problems.append(f"needsYou[{index}]: {{id, added, title, how, detail, checked}} 형식이 아닙니다(shine.py need add로 다시 넣기).")
+    return problems
+
+
+def cmd_need(plan: Plan, args: argparse.Namespace) -> int:
     status = load_status(plan)
+    problems = need_problems(status)
+    if problems:
+        for problem in problems:
+            print(f"✗ {problem}")
+        return 1
     needs = status.get("needsYou", [])
-    if action == "clear":
-        needs = []
-    elif action == "add" and text not in needs:
-        needs.append(text)
-    elif action == "remove":
-        needs = [n for n in needs if text not in n]
-    status["needsYou"] = needs
+    if args.action == "add":
+        title = (args.text or "").strip()
+        if not title or len(title) > NEED_TITLE_MAX:
+            print(f"✗ 요약은 1~{NEED_TITLE_MAX}자로 씁니다(지금 {len(title)}자). 긴 설명은 --detail에.")
+            return 1
+        if any(n["title"] == title for n in needs):
+            print(f"이미 있음: {title}")
+            return 0
+        number = max((n["id"] for n in needs), default=0) + 1
+        needs.append({
+            "id": number,
+            "added": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "title": title,
+            "how": args.how.strip(),
+            "detail": args.detail.strip(),
+            "checked": False,
+        })
+        print(f"#{number} 추가: {title}")
+    elif args.action == "clear":
+        needs = [n for n in needs if not n["checked"]] if args.checked else []
+    else:
+        ids = {int(part) for part in (args.text or "").replace(",", " ").split()}
+        missing = ids - {n["id"] for n in needs}
+        if not ids or missing:
+            print(f"✗ 번호가 없습니다: {sorted(missing) or '(빈 값)'}")
+            return 1
+        if args.action == "remove":
+            needs = [n for n in needs if n["id"] not in ids]
+        else:
+            for n in needs:
+                if n["id"] in ids:
+                    n["checked"] = args.action == "check"
+    status["needsYou"] = sorted(needs, key=lambda n: n["id"])
     save_status(plan, status)
+    return 0
 
 
 def cmd_session(plan: Plan, args: argparse.Namespace) -> None:
@@ -396,8 +446,11 @@ def main(argv: list[str]) -> int:
     p_log = sub.add_parser("log")
     p_log.add_argument("text")
     p_need = sub.add_parser("need")
-    p_need.add_argument("action", choices=["add", "remove", "clear"])
-    p_need.add_argument("text", nargs="?", default="")
+    p_need.add_argument("action", choices=["add", "check", "uncheck", "remove", "clear"])
+    p_need.add_argument("text", nargs="?", default="", help="add: 한 줄 요약 / check·uncheck·remove: 번호(여러 개는 '1 3')")
+    p_need.add_argument("--how", default="", help="사용자가 직접 확인하는 방법(파일·화면·명령)")
+    p_need.add_argument("--detail", default="", help="긴 설명·추천안·대안(패널에서 접힘)")
+    p_need.add_argument("--checked", action="store_true", help="clear: 체크한 항목만 지움")
     p_session = sub.add_parser("session")
     p_session.add_argument("name")
     p_session.add_argument("--title", default="")
@@ -427,7 +480,7 @@ def main(argv: list[str]) -> int:
     elif args.command == "log":
         cmd_log(plan, args.text)
     elif args.command == "need":
-        cmd_need(plan, args.action, args.text)
+        return cmd_need(plan, args)
     elif args.command == "session":
         cmd_session(plan, args)
     return 0

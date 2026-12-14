@@ -88,7 +88,7 @@ class ShineTests(unittest.TestCase):
 
     def test_status_commands_write_valid_json_and_show_them(self) -> None:
         run(self.root, "now", "할 일", "--why", "이유")
-        run(self.root, "need", "add", "결정 A")
+        run(self.root, "need", "add", "결정 A", "--how", "시안 열어 보기")
         run(self.root, "session", "s1", "--title", "세션", "--state", "needs_input", "--summary", "요약")
         for number in range(12):
             run(self.root, "log", f"변화 {number}")
@@ -97,9 +97,56 @@ class ShineTests(unittest.TestCase):
         self.assertEqual(len(status["changes"]), 12)
         self.assertEqual(status["changes"][0]["text"], "변화 11")
         _, out = run(self.root, "show")
-        for expected in ("할 일", "왜: 이유", "결정 A", "세션: 세션에서 답을 기다립니다", "변화 11", "지난 기록 2개 더"):
+        for expected in ("할 일", "왜: 이유", "☐ #1 결정 A", "확인: 시안 열어 보기", "세션: 세션에서 답을 기다립니다", "변화 11", "지난 기록 2개 더"):
             self.assertIn(expected, out)
         self.assertNotIn("변화 0", out)
+
+    def needs(self) -> list[dict]:
+        return json.loads((self.root / ".shine" / "status.json").read_text(encoding="utf-8"))["needsYou"]
+
+    def test_need_add_numbers_items_and_keeps_how_and_detail(self) -> None:
+        run(self.root, "need", "add", "첫째", "--how", "화면 보기", "--detail", "긴 설명")
+        run(self.root, "need", "add", "둘째")
+        run(self.root, "need", "add", "첫째")  # 같은 요약은 다시 넣지 않는다
+        needs = self.needs()
+        self.assertEqual([(n["id"], n["title"], n["checked"]) for n in needs], [(1, "첫째", False), (2, "둘째", False)])
+        self.assertEqual((needs[0]["how"], needs[0]["detail"]), ("화면 보기", "긴 설명"))
+        self.assertRegex(needs[0]["added"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+
+    def test_need_add_refuses_long_title(self) -> None:
+        code, out = run(self.root, "need", "add", "가" * (shine.NEED_TITLE_MAX + 1))
+        self.assertEqual(code, 1)
+        self.assertIn("--detail", out)
+        self.assertFalse((self.root / ".shine" / "status.json").exists())
+
+    def test_need_check_uncheck_remove_and_clear_checked(self) -> None:
+        for title in ("일", "이", "삼"):
+            run(self.root, "need", "add", title)
+        run(self.root, "need", "check", "1 3")
+        self.assertEqual([n["checked"] for n in self.needs()], [True, False, True])
+        _, out = run(self.root, "show")
+        # 체크 안 한 것이 위, 체크한 것은 번호 순으로 아래
+        self.assertLess(out.index("☐ #2"), out.index("☑ #1"))
+        self.assertLess(out.index("☑ #1"), out.index("☑ #3"))
+        self.assertIn("남음 1 · 확인함 2", out)
+        run(self.root, "need", "uncheck", "3")
+        run(self.root, "need", "clear", "--checked")
+        self.assertEqual([n["id"] for n in self.needs()], [2, 3])
+        code, out = run(self.root, "need", "remove", "9")
+        self.assertEqual(code, 1)
+        run(self.root, "need", "remove", "2")
+        run(self.root, "need", "add", "사")  # 번호는 남은 것 중 가장 큰 번호 다음
+        self.assertEqual([n["id"] for n in self.needs()], [3, 4])
+
+    def test_check_reports_old_string_needs(self) -> None:
+        status_path = self.root / ".shine" / "status.json"
+        status_path.parent.mkdir(parents=True, exist_ok=True)
+        status_path.write_text(json.dumps({"needsYou": ["옛 문장"]}, ensure_ascii=False), encoding="utf-8")
+        code, out = run(self.root, "check")
+        self.assertEqual(code, 1)
+        self.assertIn("needsYou[0]", out)
+        code, _ = run(self.root, "need", "add", "새 항목")
+        self.assertEqual(code, 1)
 
     def test_change_history_is_capped_at_max(self) -> None:
         # 상한에 이미 찬 기록에 하나를 더하면 가장 오래된 것만 빠진다.

@@ -5,12 +5,13 @@
 // - 로드맵(기본 docs/ROADMAP.md): 마일스톤 표(| M1 | 상태 | 주제 | `문서` |)와 "## 나중에 할 일" 목록
 // - 로드맵 표가 가리키는 마일스톤 문서 전부: "## Phase k — 제목", "완료 조건: ...", "- ✅/🟡/⬜ 항목"
 // - 상태 파일(기본 .shine/status.json): 메인 세션이 scripts/shine.py로 쓰는 지금 할 일·확인이 필요한 것·자식 세션
-// 패널은 읽기만 한다. 문서는 메인 세션이 스킬 규칙대로 고친다.
+// 패널은 계획 문서를 읽기만 한다. 문서는 메인 세션이 스킬 규칙대로 고친다.
+// 쓰는 것은 하나: "확인이 필요해요" 체크박스를 누르면 상태 파일의 그 항목 checked만 바꾼다.
 
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { ItemState, MilestoneDoc, MilestoneStatus, PlanPhase, PlanView, RoadmapMilestone } from '../types'
+import type { ItemState, MilestoneDoc, MilestoneStatus, NeedItem, PlanPhase, PlanView, RoadmapMilestone } from '../types'
 
 const PANE = 'dragon-shine-planning'
 const TITLE = '마일스톤'
@@ -29,7 +30,7 @@ const LATER_TAB = 'later'
 import type { DecisionEntry } from '../types'
 
 const EMPTY: PlanView = { project: '', milestones: [], activeId: '', docs: {}, later: [], status: null, problems: [] }
-const view = atom({ plugin: 'dragon-shine-planning-pane', key: 'view' } as const, EMPTY, { shape: 'plan-3' })
+const view = atom({ plugin: 'dragon-shine-planning-pane', key: 'view' } as const, EMPTY, { shape: 'plan-4' })
 // 사용자가 누른 탭(M1~Mn 또는 나중에 할 일). 빈 문자열이면 진행 중인 마일스톤.
 const tab = atom({ plugin: 'dragon-shine-planning-pane', key: 'tab' } as const, '', { shape: 'tab-1' })
 
@@ -37,6 +38,9 @@ const tab = atom({ plugin: 'dragon-shine-planning-pane', key: 'tab' } as const, 
 const toggled = atom({ plugin: 'dragon-shine-planning-pane', key: 'toggled' } as const, [] as string[], { shape: 'toggled-1' })
 
 let lastStamp = ''
+let statusFile = ''
+
+const NEEDS_DONE_KEY = '확인함'
 
 function joinPath(root: string, tail: string): string {
   const sep = root.includes('\\') ? '\\' : '/'
@@ -130,7 +134,31 @@ function parseMilestone(body: string): MilestoneDoc {
   return { concept: concept ? (concept[1] ?? '').trim() : '', phases, decisions }
 }
 
-function parseStatus(body: string): MilestoneStatus | null {
+function parseNeeds(raw: unknown, problems: string[]): NeedItem[] {
+  if (!Array.isArray(raw)) {
+    return []
+  }
+  const needs: NeedItem[] = []
+  raw.forEach((n: Partial<NeedItem> | null, index) => {
+    if (!n || typeof n !== 'object' || typeof n.id !== 'number' || !n.title) {
+      problems.push(`needsYou[${index}] 형식이 아닙니다 — shine.py need add로 다시 넣어 주세요.`)
+      return
+    }
+    needs.push({
+      id: n.id,
+      added: String(n.added ?? ''),
+      title: String(n.title),
+      how: String(n.how ?? ''),
+      detail: String(n.detail ?? ''),
+      checked: n.checked === true,
+    })
+  })
+
+  // 체크 안 한 것이 위, 각각 번호 오름차순
+  return needs.sort((a, b) => Number(a.checked) - Number(b.checked) || a.id - b.id)
+}
+
+function parseStatus(body: string, problems: string[]): MilestoneStatus | null {
   try {
     const raw = JSON.parse(body) as Partial<MilestoneStatus>
 
@@ -141,7 +169,7 @@ function parseStatus(body: string): MilestoneStatus | null {
       changes: Array.isArray(raw.changes)
         ? raw.changes.slice(0, MAX_CHANGES).map(c => ({ time: String(c?.time ?? ''), text: String(c?.text ?? '') }))
         : [],
-      needsYou: Array.isArray(raw.needsYou) ? raw.needsYou.map(String) : [],
+      needsYou: parseNeeds(raw.needsYou, problems),
       sessions: Array.isArray(raw.sessions)
         ? raw.sessions.map(s => ({
             name: String(s?.name ?? ''),
@@ -197,6 +225,7 @@ async function load($: EngineInterface): Promise<void> {
   const config = await readConfig($, root)
   const roadmapPath = joinPath(root, config.roadmap)
   const statusPath = joinPath(root, config.status)
+  statusFile = statusPath
   const roadmapBody = await $.fs.read(roadmapPath).catch(() => '')
   const { milestones, later } = parseRoadmap(roadmapBody)
   const docPaths = milestones.filter(m => m.doc).map(m => joinPath(root, m.doc))
@@ -227,7 +256,7 @@ async function load($: EngineInterface): Promise<void> {
     docs[m.id] = parseMilestone(body)
   }
   const statusBody = await $.fs.read(statusPath).catch(() => '')
-  const status = statusBody ? parseStatus(statusBody) : null
+  const status = statusBody ? parseStatus(statusBody, problems) : null
   if (statusBody && !status) {
     problems.push(`${config.status} 형식이 잘못됐습니다.`)
   }
@@ -280,6 +309,22 @@ function sessionMark(state: string): string {
 
 const ITEM_MARK: Record<ItemState, string> = { done: '✅', built: '🟡', todo: '⬜' }
 
+// 체크박스: 상태 파일을 다시 읽어 그 번호의 checked만 바꿔 쓴다(다른 칸은 shine.py가 쓴 그대로).
+async function setChecked($: EngineInterface, id: number, checked: boolean): Promise<void> {
+  if (!statusFile) {
+    return
+  }
+  const raw = JSON.parse(await $.fs.read(statusFile)) as { needsYou?: Array<Partial<NeedItem>> }
+  const need = (raw.needsYou ?? []).find(n => n?.id === id)
+  if (!need) {
+    return
+  }
+  need.checked = checked
+  await $.fs.write(statusFile, JSON.stringify(raw, null, 2) + '\n')
+  lastStamp = ''
+  await load($)
+}
+
 async function openPane($: EngineInterface) {
   return $.ui.open({ id: PANE, title: TITLE })
 }
@@ -324,7 +369,7 @@ export const register: Register = on => {
     const selectedId = picked || v.activeId
     const status = v.status
     const waiting = (status?.sessions ?? []).filter(s => /needs|대기|input/i.test(s.state))
-    const needs = [...(status?.needsYou ?? []), ...waiting.map(s => `${s.title}: 세션에서 답을 기다립니다`)]
+    const needs = status?.needsYou ?? []
     const pick = (id: string) => void update($, tab, () => id)
     const flipped = await read($, toggled)
     const flip = (key: string) =>
@@ -371,14 +416,11 @@ export const register: Register = on => {
           </Box>
         ) : null}
 
-        {needs.length > 0 ? (
-          <Box flexDirection="column">
-            <Text bold>확인이 필요해요</Text>
-            {needs.map(line => (
-              <Text color="yellow">⚠️ {line}</Text>
-            ))}
-          </Box>
-        ) : null}
+        {needs.length > 0 || waiting.length > 0
+          ? renderNeeds(Box, Button, Text, needs, waiting.map(s => s.title), flipped, flip, (id, checked) =>
+              void setChecked($, id, checked).catch(() => undefined),
+            )
+          : null}
 
         {selectedId === LATER_TAB
           ? renderLater(Box, Text, v)
@@ -420,6 +462,67 @@ export const register: Register = on => {
 }
 
 type Elements = ReturnType<EngineInterface['ui']['resolve']>
+
+// 한 항목 = 체크박스 줄(☐ #번호 요약 · 날짜) + 확인 방법 한 줄 + 접힌 자세히. 체크한 것은 아래 칸에 흐리게, 기본 접힘.
+function renderNeeds(
+  Box: Elements['Box'],
+  Button: Elements['Button'],
+  Text: Elements['Text'],
+  needs: NeedItem[],
+  waiting: string[],
+  flipped: string[],
+  flip: (key: string) => void,
+  check: (id: number, checked: boolean) => void,
+) {
+  const open = needs.filter(n => !n.checked)
+  const done = needs.filter(n => n.checked)
+  const doneOpen = flipped.includes(NEEDS_DONE_KEY)
+  const row = (n: NeedItem) => {
+    const key = `need/${n.id}`
+    const detailOpen = flipped.includes(key)
+
+    return (
+      <Box flexDirection="column">
+        <Button key={`check-${n.id}`} onPress={() => check(n.id, !n.checked)}>
+          <Text dimColor={n.checked} strikethrough={n.checked}>
+            {n.checked ? '☑' : '☐'} <Text bold={!n.checked}>#{n.id}</Text> {n.title}
+          </Text>{' '}
+          <Text dimColor>{n.added.slice(5)}</Text>
+        </Button>
+        {n.how && !n.checked ? <Text color="yellow">{'    '}확인: {n.how}</Text> : null}
+        {n.detail && !n.checked ? (
+          <Button key={`detail-${n.id}`} onPress={() => flip(key)}>
+            <Text dimColor>
+              {'    '}
+              {detailOpen ? '▼ 접기' : '▶ 자세히'}
+            </Text>
+          </Button>
+        ) : null}
+        {n.detail && detailOpen && !n.checked ? <Text dimColor>{'      '}{n.detail}</Text> : null}
+      </Box>
+    )
+  }
+
+  return (
+    <Box flexDirection="column">
+      <Text bold>
+        확인이 필요해요 <Text dimColor>남음 {open.length} · 확인함 {done.length} — ☐를 눌러 체크</Text>
+      </Text>
+      {open.map(row)}
+      {waiting.map(title => (
+        <Text color="yellow">⚠️ {title}: 세션에서 답을 기다립니다</Text>
+      ))}
+      {done.length > 0 ? (
+        <Button key="needs-done" onPress={() => flip(NEEDS_DONE_KEY)}>
+          <Text dimColor>
+            {doneOpen ? '▼' : '▶'} 확인한 것 {done.length}
+          </Text>
+        </Button>
+      ) : null}
+      {doneOpen ? done.map(row) : null}
+    </Box>
+  )
+}
 
 function renderLater(Box: Elements['Box'], Text: Elements['Text'], v: PlanView) {
   return (
