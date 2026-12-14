@@ -348,7 +348,7 @@ def need_problems(status: dict) -> list[str]:
 def cmd_need(plan: Plan, args: argparse.Namespace) -> int:
     status = load_status(plan)
     problems = need_problems(status)
-    if problems:
+    if problems and not (args.action == "clear" and not args.checked):
         for problem in problems:
             print(f"✗ {problem}")
         return 1
