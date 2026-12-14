@@ -16,6 +16,7 @@ description: 유니티 게임 계획·진행 관리 모드(어느 AI든). 마일
 | `scripts/doctor.py`, `SETUP.md` | 세션 첫 시작, 환경 점검 |
 | `scripts/crew.py` | 세션 운영(이름 검사·에디터 차례·워크트리) |
 | `references/auto-run.md` | 우리 스킬 공통: 알아서 진행, 추천·제안 고르기 |
+| `references/milestone-close.md` | 마일스톤이 main에 들어간 직후 정리 체크리스트(git·세션·찌꺼기·로그·기억·환경 측정) |
 | `references/flows.md` | 아래 흐름 이름에 해당할 때 |
 | `references/build-management.md` | 항목 상태를 바꾸기 전, 계획 변경·범위 이탈 |
 | `references/command-center.md` | 자식 세션을 만들고 닫고 비울 때, 일을 나눌 때(5·6장) |

@@ -27,6 +27,12 @@ unity command console get --caller plugin --skill dragon-shine-unity-verify -- -
 - `STATUS_PIPELINE_LOAD_PENDING`이면 사용자에게 유니티 창을 한 번 클릭해 달라고 한다.
 - 작업 중에는 바꾼 기능의 EditMode만, 전체(EditMode+PlayMode)는 일을 모두 묶어 올리기 직전 한 번(dragon-shine-sdd-tdd "확인 예산").
 - **기다리기:** `tail -f /dev/null`·`sleep infinity` 금지(bash·tail·콘솔 창 호스트가 쌓임, 훅이 막음). `unity status --until-ready`나 `timeout 초 unity …` 상태 조회를 쓰고, 몇 초 쉬기는 `python -c "import time; time.sleep(5)"`.
+- **자주 틀리는 명령(2026-12-15 하루에 다 겪음):**
+  - 에디터가 열려 있으면 `unity test`(배치)는 "이미 열려 있음"으로 끝난다(종료 6). 열린 에디터에는 `unity command test run ... --project-path <경로>`를 쓴다.
+  - `--filter`는 테스트 이름과 정확히 같아야 한다. 묶음은 `Namespace.Fixture`처럼 쓴다. `A|B` 정규식은 "No tests matched"(종료 2)로 끝난다.
+  - 메뉴 실행 명령(`editor.menu`)은 없다. `unity command script eval --code 'return UnityEditor.EditorApplication.ExecuteMenuItem("메뉴 경로").ToString();'`를 쓴다.
+  - 여는 명령은 `unity open <경로> --until-ready --timeout <초>`다(`--wait-until-ready`는 없다).
+  - 결과 표는 텍스트다. 수는 `awk '$2=="Passed"'`·`awk '$2=="Failed"'`로 센다.
 - **끝나면 정리:** 안 쓰는 bash·tail·콘솔 창 호스트를 남기지 않는다. `python <dragon-shine-planning 폴더>/guard/process_guard.py clean`(훅이 자동으로도 함).
 
 ## 1-1. 워크트리로 나눠 일할 때
