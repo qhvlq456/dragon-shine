@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,8 @@ SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "scripts"))
 
 import crew  # noqa: E402
+
+os.environ["DIALOG_GUARD_OFF"] = "1"  # 테스트가 창 지킴이를 띄우지 않게
 
 
 def run(*args: str) -> tuple[int, str]:

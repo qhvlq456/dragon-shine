@@ -27,6 +27,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dialog_guard  # noqa: E402
+
 NAME_RULE = re.compile(r"^[a-z]+(_[a-z]+)?$")
 STALE_MINUTES = 30
 DEFAULT_PREFIX = "claude/"
@@ -271,6 +274,7 @@ def take_slot(root: Path, slot: str, who: str, branch: str | None) -> str | None
         return ""
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(f"{who} {datetime.now().isoformat(timespec='seconds')}")
+    dialog_guard.start_background()
     if not branch:
         return None
     if slot == MAIN_SLOT:
