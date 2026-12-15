@@ -229,8 +229,40 @@ async function readConfig($: EngineInterface, root: string): Promise<typeof DEFA
   }
 }
 
+// 세션 작업 폴더는 cd·워크트리 진입으로 자주 바뀐다(하위 폴더, .claude/worktrees/<이름>).
+// 그대로 쓰면 로드맵·상태 파일을 못 읽어 마일스톤·확인 목록이 사라진다. 그래서 프로젝트 뿌리를 찾는다:
+// 워크트리면 그 앞 폴더(상태 파일은 git 밖이라 뿌리에만 있다), 그다음 설정 파일이 있는 위쪽 폴더.
+const WORKTREE_MARK = /[\\/]\.claude[\\/]worktrees[\\/].*$/
+const MAX_PARENT_STEPS = 8
+
+function parentOf(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, '')
+  const cut = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'))
+
+  return cut > 0 ? trimmed.slice(0, cut) : trimmed
+}
+
+async function findRoot($: EngineInterface, cwd: string): Promise<string> {
+  let dir = cwd.replace(WORKTREE_MARK, '')
+  for (let step = 0; step < MAX_PARENT_STEPS; step++) {
+    for (const candidate of CONFIG_CANDIDATES) {
+      const found = await $.fs.stat(joinPath(dir, candidate)).catch(() => undefined)
+      if (found) {
+        return dir
+      }
+    }
+    const up = parentOf(dir)
+    if (up === dir) {
+      break
+    }
+    dir = up
+  }
+
+  return cwd.replace(WORKTREE_MARK, '')
+}
+
 async function load($: EngineInterface): Promise<void> {
-  const root = await $.session.cwd()
+  const root = await findRoot($, await $.session.cwd())
   const config = await readConfig($, root)
   const roadmapPath = joinPath(root, config.roadmap)
   const statusPath = joinPath(root, config.status)
