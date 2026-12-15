@@ -429,6 +429,15 @@ def playmode_args(test_args: str) -> tuple[list[str], bool]:
     return args, playmode
 
 
+def split_filters(args: list[str]) -> list[list[str]]:
+    """`--filter A,B,C`를 필터 하나씩의 인자 묶음으로 나눈다. 에디터 명령은 필터를 하나만 받는다."""
+    for i, arg in enumerate(args[:-1]):
+        if arg == "--filter":
+            names = [name.strip() for name in args[i + 1].split(",") if name.strip()]
+            return [[*args[:i + 1], name, *args[i + 2:]] for name in names] or [args]
+    return [args]
+
+
 def parse_test_status(out: str) -> dict | None:
     """`unity command test status` 출력에서 끝난 실행의 요약. 아직 돌면 None."""
     state = re.search(r"^status:\s*(\S+)", out, re.MULTILINE)
@@ -494,9 +503,15 @@ def run_pool_test(root: Path, slots: list[str], who: str, test_args: str) -> int
         # 전체 EditMode는 10분을 넘는다: 기본 600초 제한에 걸려 결과를 못 받았다(2026-12-13).
         args, playmode = playmode_args(test_args)
         extra = [] if "--timeout" in args or playmode else ["--timeout", str(TEST_TIMEOUT_SECONDS)]
-        cmd = [unity, "command", "test", "run", *args, *extra, "--project-path", str(tree)]
         if not playmode:
-            return subprocess.run(cmd).returncode
+            # 새로 고침은 위에서 한 번만. 묶음마다 이 명령을 다시 부르면 매번 40초쯤 버린다(2026-12-15: 28묶음에 20분 넘음).
+            codes = []
+            for one in split_filters(args):
+                say(f"[테스트] {' '.join(one)}")
+                sys.stdout.flush()
+                codes.append(subprocess.run([unity, "command", "test", "run", *one, *extra, "--project-path", str(tree)]).returncode)
+            return 1 if any(codes) else 0
+        cmd = [unity, "command", "test", "run", *args, *extra, "--project-path", str(tree)]
         started = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if started.returncode != 0:
             say(f"[실패] PlayMode 시작: {(started.stdout + started.stderr).strip()[:300]}")
@@ -712,7 +727,7 @@ def build_parser() -> argparse.ArgumentParser:
     pool.add_argument("action", choices=["take", "free", "show", "leave", "test", "wait"])
     pool.add_argument("--wait-minutes", type=float, default=60, help="wait: 이 시간 안에 자리가 안 나면 끝냄")
     pool.add_argument("--poll-seconds", type=float, default=30, help="wait: 다시 볼 간격(사람·AI 턴이 아니라 이 스크립트가 봄)")
-    pool.add_argument("--test-args", help='test에서 unity test에 넘길 인자, 예: "--mode editor --filter UiFinish"')
+    pool.add_argument("--test-args", help='test에서 unity test에 넘길 인자, 예: "--mode editor --filter UiFinish,ShopRules"(쉼표로 여러 개, 새로 고침은 한 번)')
     pool.add_argument("--root", required=True)
     pool.add_argument("--slots", default="pool_a,pool_b", help="앞에서부터 잡음. 저장소 폴더(main)는 패널 원본이라 기본에서 뺌(2026-12-13), 메인 세션만 --slots main으로 씀")
     pool.add_argument("--who")

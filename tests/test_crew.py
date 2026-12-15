@@ -164,6 +164,10 @@ class PoolTestHelpersTests(unittest.TestCase):
         self.assertEqual(crew.playmode_args("--mode editor --filter X"), (["--mode", "editor", "--filter", "X"], False))
         self.assertEqual(crew.playmode_args(""), ([], False))
 
+    def test_comma_filter_becomes_one_run_each(self) -> None:
+        self.assertEqual(crew.split_filters(["--mode", "editor", "--filter", "A, B"]), [["--mode", "editor", "--filter", "A"], ["--mode", "editor", "--filter", "B"]])
+        self.assertEqual(crew.split_filters(["--mode", "editor"]), [["--mode", "editor"]])
+
     def test_test_status_parse(self) -> None:
         self.assertIsNone(crew.parse_test_status("status: running\n"))
         done = 'status: completed\nsummary: {"total":3,"passed":2,"failed":1,"skipped":0,"inconclusive":0}\nresults: []\n'
