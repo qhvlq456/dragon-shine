@@ -1,0 +1,251 @@
+"""묶음 검증(batch.py)·걸린 시간 기록(pool_log.py) 회귀 테스트. 에디터는 가짜로, git은 진짜로 쓴다."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+SKILL = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SKILL / "scripts"))
+os.environ["DIALOG_GUARD_OFF"] = "1"
+
+import batch  # noqa: E402
+import pool_log  # noqa: E402
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+
+
+class FakeEditor:
+    """트리 내용을 보고 실패를 흉내 낸다: rules = {시험 이름: (트리) -> 실패 글 또는 None}."""
+
+    def __init__(self, tree: Path, rules: dict) -> None:
+        self.tree, self.rules = tree, rules
+        self.calls: list[str] = []
+        self.compile_error = lambda tree: None
+
+    def prepare(self) -> str | None:
+        self.calls.append("prepare")
+        for source in self.tree.glob("Assets/*.cs"):  # 에디터처럼 새 파일의 .meta를 만든다
+            meta = source.with_name(source.name + ".meta")
+            if not meta.exists():
+                meta.write_text("guid", encoding="utf-8")
+        return self.compile_error(self.tree)
+
+    def bake(self, codes: list[str]) -> str | None:
+        self.calls.append("bake")
+        (self.tree / "Assets" / "Game.unity").write_text("구움", encoding="utf-8")
+        (self.tree / "Assets" / "Font.asset").write_text("무시할 것", encoding="utf-8")
+        return None
+
+    def run_tests(self, groups: list[str] | None) -> list[batch.TestRow] | None:
+        self.calls.append("full" if groups is None else "some")
+        names = [n for n in self.rules if groups is None or any(re.search(g, n) for g in groups)]
+        return [batch.TestRow(n, "Failed" if self.rules[n](self.tree) else "Passed", 0.1, self.rules[n](self.tree) or "") for n in names]
+
+    def run_playmode(self, name: str) -> list[batch.TestRow] | None:
+        self.calls.append("play")
+        return [batch.TestRow(name, "Passed", 1, "")]
+
+
+class BatchTests(unittest.TestCase):
+    CONFIG = {"integrate": "main", "bake": ["굽기"], "generatedIgnore": ["Assets/Font*"], "testedPaths": ["Assets"]}
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.repo = Path(self.temp.name) / "repo"
+        (self.repo / "Assets").mkdir(parents=True)
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "config", "user.email", "t@t")
+        git(self.repo, "config", "user.name", "t")
+        git(self.repo, "config", "core.autocrlf", "false")
+        (self.repo / "Assets" / "base.txt").write_text("1\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "첫 커밋")
+        self.tree = self.repo / ".claude" / "worktrees" / "pool_a"
+        git(self.repo, "worktree", "add", "-q", "--detach", str(self.tree), "main")
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def branch(self, name: str, file: str, text: str, **extra) -> batch.Submission:
+        git(self.repo, "checkout", "-q", "-b", name, "main")
+        (self.repo / "Assets" / file).write_text(text, encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", name)
+        sha = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "-q", "main")
+        return batch.Submission(who=name, branch=name, sha=sha, **extra)
+
+    def run_batch(self, subs, rules, editor=None):
+        self.editor = editor or FakeEditor(self.tree, rules)
+        return batch.run_batch(self.repo, self.tree, "main", subs, self.editor, self.CONFIG)
+
+    def test_all_pass_in_one_run_and_meta_comes_back(self) -> None:
+        subs = [self.branch("a", "A.cs", "a"), self.branch("b", "B.cs", "b")]
+        out = self.run_batch(subs, {"T.One": lambda tree: None})
+        self.assertEqual([out[w].status for w in "ab"], ["통과", "통과"])
+        self.assertEqual(self.editor.calls, ["prepare", "full"], "새로 고침·시험 한 번씩, 굽기 없음")
+        files = git(self.repo, "ls-tree", "-r", "--name-only", out["a"].ref).splitlines()
+        self.assertIn("Assets/A.cs.meta", files)
+        self.assertIn("Assets/B.cs.meta", files)
+        self.assertEqual(out["a"].ref, out["b"].ref)
+
+    def test_bake_runs_once_and_ignored_files_stay_out(self) -> None:
+        subs = [self.branch("a", "A.cs", "a", bake=True), self.branch("b", "B.cs", "b", bake=True)]
+        out = self.run_batch(subs, {"T.One": lambda tree: None})
+        self.assertEqual(self.editor.calls.count("bake"), 1)
+        files = git(self.repo, "ls-tree", "-r", "--name-only", out["a"].ref).splitlines()
+        self.assertIn("Assets/Game.unity", files)
+        self.assertNotIn("Assets/Font.asset", files)
+
+    def test_conflicting_branch_goes_back_and_the_rest_continues(self) -> None:
+        subs = [self.branch("a", "base.txt", "a\n"), self.branch("b", "base.txt", "b\n"), self.branch("c", "C.cs", "c")]
+        out = self.run_batch(subs, {"T.One": lambda tree: None})
+        self.assertEqual([out[w].status for w in "abc"], ["통과", "충돌", "통과"])
+        self.assertIn("Assets/base.txt", out["b"].note)
+
+    def test_failing_branch_is_found_by_its_filter_and_taken_out(self) -> None:
+        broken = lambda tree: "터짐" if (tree / "Assets" / "B.cs").exists() else None
+        subs = [self.branch("a", "A.cs", "a"), self.branch("b", "B.cs", "b", filters=["BagTests"])]
+        out = self.run_batch(subs, {"T.One": lambda tree: None, "T.BagTests.X": broken})
+        self.assertEqual([out[w].status for w in "ab"], ["통과", "실패"])
+        self.assertEqual(out["b"].failures[0][0], "T.BagTests.X")
+        self.assertEqual(self.editor.calls.count("full"), 1, "전체는 묶음마다 한 번")
+        files = git(self.repo, "ls-tree", "-r", "--name-only", out["a"].ref).splitlines()
+        self.assertNotIn("Assets/B.cs", files)
+
+    def test_wrong_blame_is_corrected_by_leaving_one_out(self) -> None:
+        # 필터는 a 것이지만 실제로 깨뜨린 것은 b
+        broken = lambda tree: "터짐" if (tree / "Assets" / "B.cs").exists() else None
+        subs = [self.branch("a", "A.cs", "a", filters=["BagTests"]), self.branch("b", "B.cs", "b"), self.branch("c", "C.cs", "c")]
+        out = self.run_batch(subs, {"T.BagTests.X": broken})
+        self.assertEqual([out[w].status for w in "abc"], ["통과", "실패", "통과"])
+
+    def test_failure_nobody_owns_is_reported_to_all(self) -> None:
+        subs = [self.branch("a", "A.cs", "a"), self.branch("b", "B.cs", "b")]
+        out = self.run_batch(subs, {"T.One": lambda tree: "원래 터짐"})
+        self.assertEqual([out[w].status for w in "ab"], ["실패", "실패"])
+        self.assertIn("누구 것인지", out["a"].note)
+
+    def test_compile_error_takes_out_the_branch_that_changed_the_file(self) -> None:
+        subs = [self.branch("a", "A.cs", "a"), self.branch("b", "B.cs", "b")]
+        editor = FakeEditor(self.tree, {"T.One": lambda tree: None})
+        editor.compile_error = lambda tree: "Assets/B.cs(1,1): error CS0103" if (tree / "Assets" / "B.cs").exists() else None
+        out = self.run_batch(subs, None, editor)
+        self.assertEqual([out[w].status for w in "ab"], ["통과", "실패"])
+        self.assertEqual(editor.calls.count("full"), 1)
+
+    def test_broken_test_run_never_counts_as_pass(self) -> None:
+        editor = FakeEditor(self.tree, {})
+        editor.run_tests = lambda groups: None
+        out = self.run_batch([self.branch("a", "A.cs", "a")], None, editor)
+        self.assertEqual(out["a"].status, "오류")
+        editor.run_tests = lambda groups: []
+        out = self.run_batch([self.branch("b", "B.cs", "b")], None, editor)
+        self.assertEqual(out["b"].status, "오류", "0개 실행도 통과가 아님")
+
+    def test_filter_that_matches_nothing_is_told(self) -> None:
+        out = self.run_batch([self.branch("a", "A.cs", "a", filters=["NoSuch"])], {"T.One": lambda tree: None})
+        self.assertEqual(out["a"].status, "통과")
+        self.assertIn("NoSuch", out["a"].note)
+
+    def test_same_content_is_not_tested_twice(self) -> None:
+        sub = self.branch("a", "A.cs", "a")
+        self.run_batch([sub], {"T.One": lambda tree: None})
+        (self.tree / "Assets" / "A.cs.meta").unlink(missing_ok=True)
+        out = self.run_batch([sub], {"T.One": lambda tree: None})
+        self.assertEqual(out["a"].status, "통과")
+        self.assertEqual(self.editor.calls, [], "에디터를 쓰지 않음")
+        self.assertIn("이미", out["a"].note)
+
+    def test_head_is_back_on_base_before_merging(self) -> None:
+        (self.tree / "Assets" / "남은것.txt").write_text("x", encoding="utf-8")
+        out = self.run_batch([self.branch("a", "A.cs", "a")], {"T.One": lambda tree: None})
+        self.assertNotIn("남은것", git(self.repo, "-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", out["a"].ref))
+
+
+class InboxTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.root = Path(self.temp.name)
+        (self.root / ".git").mkdir()
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def sub(self, who: str, sha: str = "1") -> batch.Submission:
+        return batch.Submission(who=who, branch=who, sha=sha, filters=["X"])
+
+    def test_submit_again_replaces_and_collect_empties(self) -> None:
+        batch.put(self.root, self.sub("a", "1"))
+        batch.put(self.root, self.sub("b"))
+        batch.put(self.root, self.sub("a", "2"))
+        self.assertEqual(sorted((s.who, s.sha) for s in batch.collect(self.root)), [("a", "2"), ("b", "1")])
+        self.assertEqual(batch.collect(self.root), [])
+
+    def test_unfinished_batch_goes_back_to_the_inbox(self) -> None:
+        batch.put(self.root, self.sub("a"))
+        batch.collect(self.root)
+        batch.recover(self.root)
+        self.assertEqual([s.who for s in batch.collect(self.root)], ["a"])
+
+    def test_result_is_read_once_and_only_for_the_same_commit(self) -> None:
+        batch.put(self.root, self.sub("a", "1"))
+        batch.finish(self.root, batch.Submission(who="a", branch="a", sha="0"), batch.Outcome("통과"))
+        self.assertIsNone(batch.take_result(self.root, "a", "1"), "앞서 올린 커밋의 결과는 내 것이 아님")
+        batch.collect(self.root)
+        batch.finish(self.root, self.sub("a", "1"), batch.Outcome("실패", failures=[("T.X", "터짐")]))
+        self.assertEqual(batch.take_result(self.root, "a", "1").failures, [("T.X", "터짐")])
+        self.assertIsNone(batch.take_result(self.root, "a", "1"))
+
+    def test_only_one_leader_until_it_stops_beating(self) -> None:
+        first = batch.Leader(self.root)
+        self.assertTrue(first.acquire())
+        self.assertFalse(batch.Leader(self.root).acquire())
+        first.stop_beating()
+        old = time.time() - batch.LEADER_STALE_SECONDS - 5
+        os.utime(first.path, (old, old))
+        second = batch.Leader(self.root)
+        self.assertTrue(second.acquire(), "멈춘 진행자는 넘겨받음")
+        second.release()
+        self.assertFalse(second.path.exists())
+
+
+class TimingTests(unittest.TestCase):
+    def test_steps_are_summed_and_idle_is_what_is_left(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".git").mkdir()
+            at = datetime(2026, 12, 15, 10, 0, 0)
+            for step, seconds in (("새로 고침", 60), ("시험", 300), ("시험", 60), ("자리", 600)):
+                pool_log.record(root, "pool_a", "a", step, seconds, at=at)
+            pool_log.record(root, "pool_a", "b", "시험", 5, at=datetime(2026, 12, 14, 10, 0, 0))
+            text = pool_log.stats(root, "2026-12-15")
+            self.assertIn("시험: 2번 6.0분", text)
+            self.assertIn("도구 밖(빈 시간·직접 한 일): 3.0분", text)
+            self.assertNotIn("| b |", text)
+
+    def test_timer_records_even_when_the_step_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".git").mkdir()
+            timer = pool_log.Timer(root, "pool_a", "a")
+            with self.assertRaises(ValueError):
+                with timer("굽기"):
+                    raise ValueError
+            row = json.loads(pool_log.log_path(root).read_text(encoding="utf-8"))
+            self.assertEqual((row["step"], row["who"], row["slot"]), ("굽기", "a", "pool_a"))
+
+
+if __name__ == "__main__":
+    unittest.main()

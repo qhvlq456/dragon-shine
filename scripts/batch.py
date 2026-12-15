@@ -1,0 +1,400 @@
+"""묶음 검증: 올라온 분기들을 최신 통합 분기 위에 합쳐 에디터 한 번으로 시험한다(crew.py pool submit).
+
+올린 세션 가운데 하나가 진행자(Leader)가 되어 자리를 기다렸다가, 잡히는 순간까지 올라온 것을 한 묶음으로 돌린다.
+합침 → 새로 고침·컴파일 → 굽기(필요할 때) → 전체 EditMode → 실패한 분기만 빼고 실패했던 시험만 다시.
+결과 커밋은 refs/heads/batch/<시각>에 남는다. push는 하지 않는다.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Protocol
+
+LEADER_STALE_SECONDS = 90
+BEAT_SECONDS = 10
+KEEP_REFS = 10
+KEEP_PASSED = 200
+CLEAN_KEEP = ("Library", "Temp", "Logs", "UserSettings")
+
+
+@dataclass
+class Submission:
+    who: str
+    branch: str
+    sha: str
+    filters: list[str] = field(default_factory=list)
+    playmode: list[str] = field(default_factory=list)
+    bake: bool = False
+
+
+@dataclass
+class TestRow:
+    name: str
+    status: str
+    seconds: float
+    message: str = ""
+
+
+@dataclass
+class Outcome:
+    status: str  # 통과 · 실패 · 충돌 · 오류
+    note: str = ""
+    failures: list[tuple[str, str]] = field(default_factory=list)
+    ref: str = ""
+    total: int = 0
+
+
+class Editor(Protocol):
+    """묶음이 에디터에 시키는 일. 문제가 있으면 글(실패 이유)이나 None(시험을 못 돌림)을 돌려준다."""
+
+    def prepare(self) -> str | None: ...
+    def bake(self, codes: list[str]) -> str | None: ...
+    def run_tests(self, groups: list[str] | None) -> list[TestRow] | None: ...
+    def run_playmode(self, name: str) -> list[TestRow] | None: ...
+
+
+def git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+
+def must(cwd: Path, *args: str) -> str:
+    done = git(cwd, *args)
+    if done.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args[:3])}: {done.stderr.strip()[-300:]}")
+    return done.stdout.strip()
+
+
+# ---------- 올리기·결과 ----------
+def batch_dir(root: Path, *parts: str) -> Path:
+    return root.joinpath(".git", "editor-pool", "batch", *parts)
+
+
+def file_of(who: str) -> str:
+    return re.sub(r"[^\w.-]", "_", who) + ".json"
+
+
+def write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix(f".{os.getpid()}.part")
+    part.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(part, path)
+
+
+def put(root: Path, sub: Submission) -> None:
+    """올린다. 같은 이름이 또 올리면 새 것으로 바뀐다."""
+    batch_dir(root, "done", file_of(sub.who)).unlink(missing_ok=True)
+    write_json(batch_dir(root, "inbox", file_of(sub.who)), asdict(sub))
+
+
+def collect(root: Path) -> list[Submission]:
+    """올라온 것을 모두 가져와 '도는 중'으로 옮긴다."""
+    subs = []
+    running = batch_dir(root, "running")
+    running.mkdir(parents=True, exist_ok=True)
+    for path in sorted(batch_dir(root, "inbox").glob("*.json"), key=lambda p: p.stat().st_mtime):
+        os.replace(path, running / path.name)
+        subs.append(Submission(**json.loads((running / path.name).read_text(encoding="utf-8"))))
+    return subs
+
+
+def recover(root: Path) -> None:
+    """진행자가 도중에 멈춘 묶음을 다시 올린 것으로 되돌린다(그사이 새로 올린 것이 우선)."""
+    for path in batch_dir(root, "running").glob("*.json"):
+        back = batch_dir(root, "inbox", path.name)
+        back.parent.mkdir(parents=True, exist_ok=True)
+        if back.exists():
+            path.unlink()
+        else:
+            os.replace(path, back)
+
+
+def finish(root: Path, sub: Submission, outcome: Outcome) -> None:
+    write_json(batch_dir(root, "done", file_of(sub.who)), {"sha": sub.sha, **asdict(outcome)})
+    batch_dir(root, "running", file_of(sub.who)).unlink(missing_ok=True)
+
+
+def take_result(root: Path, who: str, sha: str) -> Outcome | None:
+    path = batch_dir(root, "done", file_of(who))
+    if not path.exists():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.pop("sha") != sha:
+        return None
+    path.unlink()
+    data["failures"] = [tuple(f) for f in data["failures"]]
+    return Outcome(**data)
+
+
+class Leader:
+    """묶음을 돌리는 한 명. 잠금 파일 시각을 계속 새로 쓰고, 멈추면 다른 세션이 넘겨받는다."""
+
+    def __init__(self, root: Path) -> None:
+        self.path = batch_dir(root, "leader.lock")
+        self._stop = threading.Event()
+
+    def acquire(self) -> bool:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if time.time() - self.path.stat().st_mtime > LEADER_STALE_SECONDS:
+                self.path.unlink(missing_ok=True)
+        except FileNotFoundError:
+            pass
+        try:
+            os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        except FileExistsError:
+            return False
+        threading.Thread(target=self._beat, daemon=True).start()
+        return True
+
+    def _beat(self) -> None:
+        while not self._stop.wait(BEAT_SECONDS):
+            try:
+                os.utime(self.path)
+            except OSError:
+                return
+
+    def stop_beating(self) -> None:
+        self._stop.set()
+
+    def release(self) -> None:
+        self.stop_beating()
+        self.path.unlink(missing_ok=True)
+
+
+# ---------- 같은 내용은 다시 돌리지 않기 ----------
+def content_key(cwd: Path, commit: str, paths: list[str]) -> str:
+    """시험에 쓰이는 폴더들의 내용 지문. 문서만 바뀐 커밋은 같은 지문이다."""
+    digest = hashlib.sha256()
+    for path in paths or ["."]:
+        spec = f"{commit}^{{tree}}" if path == "." else f"{commit}:{path}"
+        digest.update(f"{path} {git(cwd, 'rev-parse', '-q', '--verify', spec).stdout.strip()}\n".encode())
+    return digest.hexdigest()[:24]
+
+
+def passed_path(root: Path) -> Path:
+    return batch_dir(root, "passed.json")
+
+
+def read_passed(root: Path) -> dict:
+    path = passed_path(root)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def remember_passed(root: Path, key: str, total: int) -> None:
+    passed = read_passed(root)
+    passed[key] = {"at": datetime.now().isoformat(timespec="minutes"), "total": total}
+    write_json(passed_path(root), dict(list(passed.items())[-KEEP_PASSED:]))
+
+
+# ---------- 누구 것인지 ----------
+def changed_files(tree: Path, base: str, sub: Submission) -> set[str]:
+    return {line for line in git(tree, "diff", "--name-only", f"{base}...{sub.sha}").stdout.splitlines() if line}
+
+
+def score(name: str, message: str, sub: Submission, files: set[str]) -> int:
+    """실패한 시험이 이 분기 것일 가능성. 필터가 맞음 > 시험 파일을 고침 > 실패 글에 고친 파일이 나옴."""
+    points = 4 if any(f.lower() in name.lower() for f in sub.filters + sub.playmode) else 0
+    words = set(re.split(r"[.(\s]", name))
+    points += 2 if any(Path(f).stem in words for f in files if f.endswith(".cs")) else 0
+    points += 1 if any(Path(f).name in message for f in files) else 0
+    return points
+
+
+def blame(name: str, message: str, subs: list[Submission], files: dict[str, set[str]]) -> str | None:
+    """가장 그럴듯한 분기 하나. 없거나 같은 점수가 둘이면 None."""
+    ranked = sorted(((score(name, message, s, files[s.who]), s.who) for s in subs), reverse=True)
+    if not ranked or ranked[0][0] == 0 or (len(ranked) > 1 and ranked[0][0] == ranked[1][0]):
+        return None
+    return ranked[0][1]
+
+
+# ---------- 한 묶음 ----------
+class Batch:
+    def __init__(self, root: Path, tree: Path, base: str, editor: Editor, config: dict, step: Callable, say: Callable[[str], None]) -> None:
+        self.root, self.tree, self.editor, self.config, self.step, self.say = root, tree, editor, config, step, say
+        self.base = must(tree, "rev-parse", f"{base}^{{commit}}")
+        self.out: dict[str, Outcome] = {}
+        self.note: list[str] = []
+
+    def merge(self, subs: list[Submission], drop_conflicts: bool) -> list[Submission]:
+        """통합 분기에서 새로 시작해 차례로 합친다. 충돌 난 분기는 빼고 돌려보낸다."""
+        must(self.tree, "reset", "-q", "--hard")
+        must(self.tree, "clean", "-qfd", *(arg for name in CLEAN_KEEP for arg in ("-e", name)))
+        must(self.tree, "checkout", "-q", "--detach", self.base)
+        merged = []
+        for sub in subs:
+            done = git(self.tree, "merge", "-q", "--no-ff", "-m", f"합침(묶음): {sub.branch}", sub.sha)
+            if done.returncode == 0:
+                merged.append(sub)
+                continue
+            files = must(self.tree, "diff", "--name-only", "--diff-filter=U").splitlines()
+            git(self.tree, "merge", "--abort")
+            reason = f"최신 통합 분기를 합치고 다시 올릴 것. 충돌: {', '.join(files[:8]) or done.stderr.strip()[-200:]}"
+            if drop_conflicts:
+                self.out[sub.who] = Outcome("충돌", reason)
+        return merged
+
+    def commit_generated(self, baked: bool) -> None:
+        """에디터가 만든 파일을 묶음 커밋에 넣는다. 굽지 않았으면 새 .meta만."""
+        ignore = self.config.get("generatedIgnore", [])
+        paths = []
+        for line in git(self.tree, "status", "--porcelain", "-uall").stdout.splitlines():
+            path = line[3:].strip('"')
+            fresh_meta = line.startswith("??") and path.endswith(".meta")
+            if (baked or fresh_meta) and not any(fnmatch.fnmatch(path, pattern) for pattern in ignore):
+                paths.append(path)
+        if not paths:
+            return
+        subprocess.run(["git", "add", "-A", "--pathspec-from-file=-"], cwd=self.tree, input="\n".join(paths), text=True, encoding="utf-8",
+                       capture_output=True, check=True)
+        must(self.tree, "commit", "-qm", "묶음 생성물: 에디터가 만든 " + ("씬·프리팹·.meta" if baked else ".meta"))
+        self.note.append(f"생성물 {len(paths)}개 포함")
+
+    def build(self, subs: list[Submission]) -> str | None:
+        """합친 코드를 에디터에 올리고 필요하면 굽는다. 실패면 이유."""
+        problem = self.editor.prepare()
+        if problem:
+            return problem
+        baked = any(s.bake for s in subs) and bool(self.config.get("bake"))
+        if baked:
+            problem = self.editor.bake(self.config["bake"])
+            if problem:
+                return problem
+        self.commit_generated(baked)
+        return None
+
+    def failures(self, rows: list[TestRow]) -> list[tuple[str, str]]:
+        return [(r.name, r.message) for r in rows if r.status == "Failed"]
+
+    def retry(self, subs: list[Submission], names: list[str]) -> list[tuple[str, str]] | None:
+        """남은 분기만 다시 합쳐 실패했던 시험과 그 분기들의 필터만 돌린다. None이면 시험 자체를 못 돌림."""
+        self.say(f"[묶음] {', '.join(s.who for s in subs)}만 합쳐 다시 확인")
+        if len(self.merge(subs, drop_conflicts=False)) != len(subs):
+            return None
+        problem = self.build(subs)
+        if problem:
+            return [("컴파일·굽기", problem)]
+        if not names:
+            return []
+        rows = self.run([re.escape(n) for n in names] + [f for s in subs for f in s.filters])
+        return None if rows is None else self.failures(rows)
+
+    def run(self, groups: list[str] | None) -> list[TestRow] | None:
+        with self.step("시험"):
+            return self.editor.run_tests(groups)
+
+    def settle(self, subs: list[Submission], failed: list[tuple[str, str]], names: list[str]) -> list[Submission]:
+        """실패를 만든 분기를 찾아 빼고 남은 분기를 돌려준다. 못 찾으면 모두 실패."""
+        files = {s.who: changed_files(self.tree, self.base, s) for s in subs}
+        blamed = {blame(n, m, subs, files) for n, m in failed} - {None}
+        order = sorted(subs, key=lambda s: -sum(score(n, m, s, files[s.who]) for n, m in failed))
+        tries = [blamed] if blamed else []
+        tries += [{s.who} for s in order if {s.who} != blamed]
+        for out in tries:
+            rest = [s for s in subs if s.who not in out]
+            if not rest or self.retry(rest, names) != []:
+                continue
+            for who in out:
+                mine = [f for f in failed if len(out) == 1 or blame(*f, subs, files) in (who, None)]
+                self.out[who] = Outcome("실패", "이 분기를 빼면 통과함", mine)
+            self.note.append(f"뺀 분기: {', '.join(sorted(out))}. 남은 것은 실패했던 시험만 다시 확인")
+            return rest
+        alone = len(subs) == 1
+        note = "" if alone else "누구 것인지 가리지 못함(통합 분기에 원래 있던 실패이거나 여러 분기가 같이 만든 실패)"
+        if not read_passed(self.root).get(content_key(self.tree, self.base, self.config.get("testedPaths", []))):
+            note += (" " if note else "") + "통합 분기만의 전체 통과 기록은 없음"
+        for sub in subs:
+            self.out[sub.who] = Outcome("실패", note, failed)
+        return []
+
+    def verify(self, subs: list[Submission]) -> None:
+        paths = self.config.get("testedPaths", [])
+        subs = self.merge(subs, drop_conflicts=True)
+        if not subs:
+            return
+        known = read_passed(self.root).get(content_key(self.tree, "HEAD", paths))
+        if known and not any(s.bake or s.playmode for s in subs):
+            self.note.append(f"같은 내용이 이미 전체 통과({known['at']})라 다시 돌리지 않음")
+            return self.accept(subs, known["total"])
+        source_key = content_key(self.tree, "HEAD", paths)
+        problem = self.build(subs)
+        if problem:
+            subs = self.settle(subs, [("컴파일·굽기", problem)], [])
+            if not subs:
+                return
+            source_key = ""
+        rows = self.run(None)
+        if not rows:
+            for sub in subs:
+                self.out[sub.who] = Outcome("오류", "시험이 돌지 않음(에디터 상태 확인). 통과로 치지 않음")
+            return
+        for sub in subs:
+            missing = [f for f in sub.filters if not any(re.search(f, r.name, re.IGNORECASE) for r in rows)]
+            if missing:
+                self.note.append(f"{sub.who}의 필터에 맞는 시험 없음: {', '.join(missing)}")
+        failed = self.failures(rows)
+        if failed:
+            subs = self.settle(subs, failed, [n for n, _ in failed])
+        else:
+            for key in {content_key(self.tree, "HEAD", paths), source_key} - {""}:
+                remember_passed(self.root, key, len(rows))
+        subs = self.play(subs)
+        self.accept(subs, len(rows))
+
+    def play(self, subs: list[Submission]) -> list[Submission]:
+        """올라온 PlayMode 시험. 이름을 올린 분기만 책임진다(다시 합치지 않음)."""
+        rest = []
+        for sub in subs:
+            failed = []
+            for name in sub.playmode:
+                with self.step("시험"):
+                    rows = self.editor.run_playmode(name)
+                failed += [(name, "돌지 않음")] if not rows else self.failures(rows)
+            if failed:
+                self.out[sub.who] = Outcome("실패", "PlayMode 실패. 묶음 커밋에는 이 분기도 들어 있음", failed)
+                self.note.append(f"PlayMode 실패한 분기가 묶음 커밋에 있음: {sub.who}")
+            else:
+                rest.append(sub)
+        return rest
+
+    def accept(self, subs: list[Submission], total: int) -> None:
+        if not subs:
+            return
+        ref = f"batch/{datetime.now():%m%d-%H%M%S}"
+        must(self.tree, "branch", "-f", ref, "HEAD")
+        old = must(self.root, "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads/batch/").splitlines()
+        for name in old[KEEP_REFS:]:
+            git(self.root, "branch", "-D", name)
+        for sub in subs:
+            self.out[sub.who] = Outcome("통과", "", [], ref, total)
+
+
+def run_batch(root: Path, tree: Path, base: str, subs: list[Submission], editor: Editor, config: dict,
+              step: Callable | None = None, say: Callable[[str], None] = lambda text: None) -> dict[str, Outcome]:
+    from contextlib import nullcontext
+    work = Batch(root, tree, base, editor, config, step or (lambda name: nullcontext()), say)
+    work.verify(subs)
+    for outcome in work.out.values():
+        outcome.note = " / ".join(text for text in [outcome.note, *dict.fromkeys(work.note)] if text)
+    return work.out
+
+
+def describe(outcome: Outcome) -> str:
+    lines = [f"[묶음 결과] {outcome.status}" + (f" · 전체 {outcome.total}개" if outcome.total else "")]
+    if outcome.note:
+        lines.append(f"  {outcome.note}")
+    for name, message in outcome.failures[:30]:
+        lines.append(f"  실패: {name} — {message[:400]}")
+    if outcome.ref:
+        lines.append(f"  받기: git merge {outcome.ref} (최신 통합 분기 + 같이 통과한 분기 + 에디터가 만든 .meta)")
+    return "\n".join(lines)

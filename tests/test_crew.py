@@ -13,6 +13,7 @@ import unittest
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "scripts"))
@@ -244,6 +245,66 @@ class PoolTests(WorktreeTests):
         for slot in ("pool_a", "pool_b"):
             git(self.repo, "worktree", "add", "-q", "--detach", str(self.repo / ".claude" / "worktrees" / slot), "main")
         return str(self.repo)
+
+    def test_hold_time_is_recorded_and_stats_prints_it(self) -> None:
+        root = self.make_slots()
+        run("pool", "take", "--root", root, "--who", "a")
+        run("pool", "free", "--root", root, "--who", "a")
+        self.assertIn("자리: 1번", run("pool", "stats", "--root", root)[1])
+
+    def test_test_stops_when_the_slot_holds_another_commit(self) -> None:
+        root = self.make_slots()
+        run("pool", "take", "--root", root, "--who", "a", "--branch", "claude/nice-hellman-1d0883")
+        git(self.repo / ".claude" / "worktrees" / "pool_a", "checkout", "-q", "--detach", "main")
+        code, out = run("pool", "test", "--root", root, "--who", "a")
+        self.assertEqual(code, 1, out)
+        self.assertIn("다름", out)
+
+    def test_long_hold_is_announced_once(self) -> None:
+        root = self.make_slots()
+        run("pool", "take", "--root", root, "--who", "a")
+        lock = self.repo / ".git" / "editor-pool" / "pool_a.lock"
+        lock.write_text(lock.read_text(encoding="utf-8").replace(str(crew.read_lock(lock)[1].year), "2020", 1), encoding="utf-8")
+        said: list[str] = []
+        with mock.patch.object(crew, "announce", lambda _, text: said.append(text)):
+            crew.warn_long_holds(self.repo)
+            crew.warn_long_holds(self.repo)
+        self.assertEqual(len(said), 1, said)
+
+    def test_submit_runs_one_batch_and_frees_the_slot(self) -> None:
+        root = self.make_slots()
+        (self.repo / "shine.config.json").write_text('{"batch": {"integrate": "main"}}', encoding="utf-8")
+        git(self.repo, "add", "shine.config.json")
+        git(self.repo, "commit", "-qm", "설정")
+        git(self.repo, "remote", "add", "origin", root)
+        git(self.repo, "fetch", "-q", "origin")
+        runs: list[object] = []
+
+        class Editor:
+            def __init__(self, unity, where, slot):
+                self.tree = crew.pool_paths(where, slot)[1]
+                self.timer = crew.no_timer
+
+            def prepare(self):
+                return None
+
+            def run_tests(self, groups):
+                runs.append(groups)
+                return [crew.batch.TestRow("T.One", "Passed", 0.1)]
+
+        here = os.getcwd()
+        os.chdir(self.repo)
+        try:
+            with mock.patch.object(crew, "UnityEditor", Editor):
+                run("pool", "submit", "--root", root, "--who", "b", "--branch", "main", "--no-wait")
+                code, out = run("pool", "submit", "--root", root, "--who", "a", "--branch", "main", "--wait-minutes", "1", "--poll-seconds", "0")
+                self.assertEqual(code, 0, out)
+                self.assertEqual(runs, [None], "두 세션을 전체 시험 한 번으로")
+                code, out = run("pool", "submit", "--root", root, "--who", "b", "--branch", "main")
+                self.assertEqual(code, 0, out)
+        finally:
+            os.chdir(here)
+        self.assertNotIn("사용 중", run("pool", "show", "--root", root)[1])
 
     def test_main_is_last_slot_and_returns_to_its_branch(self) -> None:
         root = self.make_slots()

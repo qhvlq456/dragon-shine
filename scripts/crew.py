@@ -4,7 +4,9 @@ name-check 이름          세션·워크트리 이름 규칙(영어 한 단어,
 lock take|free|show      에디터 하나를 여러 세션이 차례로 쓰기
 worktree check 폴더      세션을 닫기 전 점검(커밋 안 한 변경, 앞선 커밋)
 worktree rename 폴더 역할 브랜치 이름 바꾸기 + 폴더 옮기기(커밋 유지)
-pool take|free|show|leave 테스트 에디터 풀(pool_a·pool_b·main): 빈 자리를 잡아 내 브랜치를 꺼낸다. 없으면 대기 줄, 잡고 풀 때 패널 기록
+pool submit              시험은 이걸로: 분기를 올려 두면 다른 분기와 한 묶음으로 합쳐 에디터 한 번으로 시험하고 결과를 준다(batch.py)
+pool take|free|show|leave 자리 직접 잡기(캡처·플레이 확인·측정만). 없으면 대기 줄, 잡고 풀 때 패널 기록
+pool stats               단계별로 걸린 시간의 하루 합(pool_log.py)
 tidy --root 저장소       모든 워크트리 표: 브랜치·안 올린 변경·main에 없는 커밋·유니티 에디터 열림 → 정리 판정
 
 자세한 흐름: references/command-center.md 6장.
@@ -28,7 +30,9 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import batch  # noqa: E402
 import dialog_guard  # noqa: E402
+import pool_log  # noqa: E402
 
 NAME_RULE = re.compile(r"^[a-z]+(_[a-z]+)?$")
 STALE_MINUTES = 30
@@ -260,6 +264,23 @@ def tracked_changes(tree: Path) -> int:
     return len([line for line in out.splitlines() if line.strip()])
 
 
+def check_out(tree: Path, branch: str) -> str | None:
+    """분기를 꺼내고 정말 그 커밋인지 확인한다. 아니면 이유."""
+    moved = git(tree, "checkout", "-q", "--detach", branch)
+    if moved.returncode != 0:
+        return f"{branch}를 꺼내지 못함: {moved.stderr.strip()}"
+    return head_mismatch(tree, branch)
+
+
+def head_mismatch(tree: Path, branch: str) -> str | None:
+    """자리에 꺼낸 커밋이 분기 끝과 다르면 이유(옛 코드로 돌린 시험은 모두 헛일)."""
+    want = git(tree, "rev-parse", "-q", "--verify", f"{branch}^{{commit}}").stdout.strip()
+    head = git(tree, "rev-parse", "HEAD").stdout.strip()
+    if want and want == head:
+        return None
+    return f"자리의 커밋 {head[:8]}이 {branch}의 {want[:8] or '(없음)'}와 다름"
+
+
 def take_slot(root: Path, slot: str, who: str, branch: str | None) -> str | None:
     """자리 하나를 잡아 브랜치를 꺼낸다. 잡으면 None, 못 잡으면 이유(빈 문자열 = 이미 사용 중)."""
     lock, tree = pool_paths(root, slot)
@@ -288,11 +309,12 @@ def take_slot(root: Path, slot: str, who: str, branch: str | None) -> str | None
         lock.unlink()
         lock.with_suffix(".home").unlink(missing_ok=True)
         return f"{branch}를 꺼내지 않음: {blocked}"
-    moved = git(tree, "checkout", "-q", "--detach", branch)
-    if moved.returncode != 0:
+    wrong = check_out(tree, branch)
+    if wrong:
         lock.unlink()
         lock.with_suffix(".home").unlink(missing_ok=True)
-        return f"{branch}를 꺼내지 못함: {moved.stderr.strip()}"
+        return wrong
+    lock.with_suffix(".branch").write_text(branch, encoding="utf-8")
     return None
 
 
@@ -302,6 +324,30 @@ TEST_TIMEOUT_SECONDS = 3600
 
 BLANK_SCENE = ("UnityEditor.SceneManagement.EditorSceneManager.NewScene("
                "UnityEditor.SceneManagement.NewSceneSetup.EmptyScene); return 0;")
+
+
+def warn_long_holds(root: Path) -> None:
+    """오래 잡힌 자리를 패널 기록에 한 번만 알린다(줄에서 기다리는 쪽이 대신 본다)."""
+    for lock in root.joinpath(*POOL_DIR).glob("*.lock"):
+        who, when = read_lock(lock)
+        age, told = age_minutes(when), lock.with_suffix(".warned")
+        if who == BATCH_WHO or age is None or age < LONG_HOLD_MINUTES or (told.exists() and told.read_text(encoding="utf-8") == str(when)):
+            continue
+        told.write_text(str(when), encoding="utf-8")
+        announce(root, f"⚠ 풀 {lock.stem}: {who}가 {age:.0f}분째 잡고 있음(제한 {LONG_HOLD_MINUTES}분). 바로 free하고, 시험은 pool submit으로")
+
+
+def open_blank_scene(unity: str, tree: Path) -> str | None:
+    """켜져 있는 에디터에 빈 씬을 저장 없이 연다. 못 열면 이유."""
+    try:
+        done = subprocess.run([unity, "command", "script", "eval", BLANK_SCENE, "--project-path", str(tree),
+                               "--timeout", "120"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=150)
+    except (subprocess.TimeoutExpired, OSError):
+        return "에디터가 빈 씬 열기에 답하지 않음(확인 창이 떠 있는지 메인에 알림)"
+    if done.returncode != 0:
+        return f"에디터가 빈 씬을 열지 못함: {(done.stderr or done.stdout).strip()[-200:]}"
+    return None
 
 
 def blank_editor_scene(tree: Path) -> str | None:
@@ -322,15 +368,7 @@ def blank_editor_scene(tree: Path) -> str | None:
     if not any(os.path.normcase(os.path.normpath(line.split("\t")[2])) == here
                for line in listing.splitlines() if line.count("\t") >= 3):
         return None
-    try:
-        done = subprocess.run([unity, "command", "script", "eval", BLANK_SCENE, "--project-path", str(tree),
-                               "--timeout", "120"], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=150)
-    except (subprocess.TimeoutExpired, OSError):
-        return "에디터가 빈 씬 열기에 답하지 않음(확인 창이 떠 있는지 메인에 알림)"
-    if done.returncode != 0:
-        return f"에디터가 빈 씬을 열지 못함: {(done.stderr or done.stdout).strip()[-200:]}"
-    return None
+    return open_blank_scene(unity, tree)
 
 
 def free_slot(root: Path, slot: str) -> str | None:
@@ -349,14 +387,21 @@ def free_slot(root: Path, slot: str) -> str | None:
         if back.returncode != 0:
             return f"메인을 {home}로 돌리지 못함: {back.stderr.strip()}"
         home_file.unlink()
+    who, when = read_lock(lock)
+    if when:
+        pool_log.record(root, slot, who, pool_log.HOLD, (datetime.now() - when).total_seconds())
     lock.unlink()
+    for mark in (".branch", ".warned"):
+        lock.with_suffix(mark).unlink(missing_ok=True)
     return None
 
 
 REFRESH = "UnityEditor.AssetDatabase.Refresh(); return 0;"
 RESOLVE_AND_REFRESH = "UnityEditor.PackageManager.Client.Resolve(); UnityEditor.AssetDatabase.Refresh(); return 0;"
 COMPILE_WAIT_SECONDS = 900
-COMPILE_POLL_SECONDS = 10
+COMPILE_POLL_SECONDS = 3
+COMPILE_START_SECONDS = 5  # 새로 고침 뒤 컴파일이 시작될 틈
+RESOLVE_START_SECONDS = 10  # 패키지 목록을 다시 읽을 때
 TEST_STATUS_POLL_SECONDS = 15
 PLAYMODE_NAMES = {"play": "playmode", "playmode": "playmode", "all": "all"}
 
@@ -390,16 +435,27 @@ def packages_changed(tree: Path, stamp: Path) -> bool:
     return True
 
 
-def refresh_and_compile(unity: str, tree: Path, resolve: bool = False) -> str | None:
+def no_timer(step: str) -> contextlib.AbstractContextManager[None]:
+    return contextlib.nullcontext()
+
+
+def refresh_and_compile(unity: str, tree: Path, resolve: bool = False, timer=no_timer) -> str | None:
     """브랜치를 꺼낸 뒤 에디터가 새 파일을 읽고 컴파일을 끝낼 때까지 기다린다. 실패면 이유.
     2026-12-13: 새로 고침 없이 테스트를 보내 옛 코드로 돌아 1,508개 중 393개가 '실패'로 나왔다(메인 자리).
     2026-12-14: 코드를 --code 없이 넘겨 eval이 도움말만 찍고 새로 고침이 안 됐다."""
-    try:
-        subprocess.run([unity, "command", "script", "eval", "--code", refresh_code(resolve), "--project-path", str(tree),
-                        "--timeout", "600"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=660)
-    except (subprocess.TimeoutExpired, OSError):
-        return "에디터가 새로 고침에 답하지 않음"
-    time.sleep(COMPILE_POLL_SECONDS)  # 패키지 다시 읽기·컴파일이 시작될 틈
+    with timer("새로 고침"):
+        try:
+            subprocess.run([unity, "command", "script", "eval", "--code", refresh_code(resolve), "--project-path", str(tree),
+                            "--timeout", "600"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=660)
+        except (subprocess.TimeoutExpired, OSError):
+            return "에디터가 새로 고침에 답하지 않음"
+    with timer("컴파일"):
+        time.sleep(RESOLVE_START_SECONDS if resolve else COMPILE_START_SECONDS)
+        return wait_compiled(unity, tree)
+
+
+def wait_compiled(unity: str, tree: Path) -> str | None:
+    """컴파일이 끝날 때까지 기다린다. 실패면 이유."""
     deadline = time.monotonic() + COMPILE_WAIT_SECONDS
     while time.monotonic() < deadline:
         try:
@@ -474,7 +530,7 @@ def wait_test_status(unity: str, tree: Path) -> int:
     return 1
 
 
-def run_pool_test(root: Path, slots: list[str], who: str, test_args: str) -> int:
+def run_pool_test(root: Path, slots: list[str], who: str, test_args: str, branch: str | None = None) -> int:
     """잡은 자리에서 빈 씬을 저장 없이 연 뒤 unity test를 돌린다.
     2026-12-13: 빌드가 중간에 실패해 저장 안 된 Untitled 씬이 남으면, 테스트 시작 때 에디터가
     "Scene(s) Have Been Modified" 창을 띄워 멈췄다(사용자가 매번 눌러야 했음). 테스트 직전에 항상 버린다."""
@@ -482,6 +538,13 @@ def run_pool_test(root: Path, slots: list[str], who: str, test_args: str) -> int
         lock, tree = pool_paths(root, slot)
         if not (lock.exists() and read_lock(lock)[0] == who):
             continue
+        taken = lock.with_suffix(".branch")
+        branch = branch or (taken.read_text(encoding="utf-8") if taken.exists() else None)
+        wrong = head_mismatch(tree, branch) if branch else None
+        if wrong:
+            say(f"[실패] {wrong}. `pool take --branch {branch}`로 다시 꺼낸 뒤 시험할 것")
+            return 1
+        timer = pool_log.Timer(root, slot, who)
         unity = shutil.which("unity")
         if not unity:
             say("[실패] unity 명령을 찾지 못함")
@@ -489,7 +552,7 @@ def run_pool_test(root: Path, slots: list[str], who: str, test_args: str) -> int
         resolve = packages_changed(tree, lock.with_suffix(".packages"))
         if resolve:
             say("[풀] 패키지 구성이 바뀜 — 패키지부터 다시 읽음")
-        stale = refresh_and_compile(unity, tree, resolve)
+        stale = refresh_and_compile(unity, tree, resolve, timer)
         if stale:
             say(f"[실패] 테스트 전 새로 고침·컴파일: {stale}")
             return 1
@@ -509,14 +572,16 @@ def run_pool_test(root: Path, slots: list[str], who: str, test_args: str) -> int
             for one in split_filters(args):
                 say(f"[테스트] {' '.join(one)}")
                 sys.stdout.flush()
-                codes.append(subprocess.run([unity, "command", "test", "run", *one, *extra, "--project-path", str(tree)]).returncode)
+                with timer("시험"):
+                    codes.append(subprocess.run([unity, "command", "test", "run", *one, *extra, "--project-path", str(tree)]).returncode)
             return 1 if any(codes) else 0
         cmd = [unity, "command", "test", "run", *args, *extra, "--project-path", str(tree)]
         started = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if started.returncode != 0:
             say(f"[실패] PlayMode 시작: {(started.stdout + started.stderr).strip()[:300]}")
             return 1
-        return wait_test_status(unity, tree)
+        with timer("시험"):
+            return wait_test_status(unity, tree)
     say(f"[실패] {who}가 잡은 자리가 없습니다(먼저 pool take)")
     return 1
 
@@ -529,13 +594,17 @@ def wait_for_slot(args: argparse.Namespace) -> int:
     """
     deadline = time.monotonic() + args.wait_minutes * 60
     take = argparse.Namespace(**{**vars(args), "action": "take"})
+    started = time.monotonic()
     while True:
+        warn_long_holds(Path(args.root).resolve())
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
             code = cmd_pool(take)
         text = buffer.getvalue()
         if code == 0 or "[실패]" in text:
             sys.stdout.write(text)
+            if code == 0:
+                pool_log.record(Path(args.root).resolve(), "", args.who, "기다림", time.monotonic() - started)
             return code
         if time.monotonic() >= deadline:
             say(f"[대기] {args.wait_minutes}분 안에 자리가 나지 않음. 대기 줄에는 남아 있음. 다시 pool wait를 걸 것")
@@ -543,8 +612,222 @@ def wait_for_slot(args: argparse.Namespace) -> int:
         time.sleep(args.poll_seconds)
 
 
+# ---------- 묶음 검증 ----------
+BATCH_WHO = "batch"
+BAKE_TIMEOUT_SECONDS = 900
+BATCH_TESTS = Path(__file__).resolve().parent / "unity" / "BatchTests.cs"
+SYNC_TESTS = True
+
+
+class UnityEditor:
+    """켜진 에디터 하나에 묶음 일을 시킨다."""
+
+    def __init__(self, unity: str, root: Path, slot: str) -> None:
+        self.unity = unity
+        self.lock, self.tree = pool_paths(root, slot)
+        self.timer = pool_log.Timer(root, slot, BATCH_WHO)
+        self.result = root.joinpath(*POOL_DIR) / f"{slot}.tests.tsv"
+
+    def call(self, *args: str, timeout: float) -> subprocess.CompletedProcess[str]:
+        cmd = [self.unity, "command", *args, "--project-path", str(self.tree), "--timeout", str(int(timeout))]
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout + 60)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(cmd, 1, "", "에디터가 답하지 않음")
+
+    def prepare(self) -> str | None:
+        resolve = packages_changed(self.tree, self.lock.with_suffix(".packages"))
+        problem = refresh_and_compile(self.unity, self.tree, resolve, self.timer)
+        if problem and "컴파일 실패" not in problem:
+            raise RuntimeError(problem)  # 에디터 문제는 분기 탓이 아니다
+        if problem:
+            return problem + "\n" + self.call("console", "get", "--level", "error", "--tail", "20", timeout=60).stdout[-3000:]
+        self.blank()
+        return None
+
+    def blank(self) -> None:
+        stuck = open_blank_scene(self.unity, self.tree)
+        if stuck:
+            raise RuntimeError(stuck)
+
+    def bake(self, codes: list[str]) -> str | None:
+        with self.timer("굽기"):
+            for code in codes:
+                done = self.call("script", "eval", "--code", code, timeout=BAKE_TIMEOUT_SECONDS)
+                if done.returncode != 0:
+                    return f"굽기 실패({code}): {(done.stderr or done.stdout).strip()[-1500:]}"
+            problem = wait_compiled(self.unity, self.tree)
+            if not problem:
+                self.blank()
+            return problem
+
+    def run_tests(self, groups: list[str] | None) -> list[batch.TestRow] | None:
+        self.result.unlink(missing_ok=True)
+        args = json.dumps([str(self.result), "\n".join(groups or []), SYNC_TESTS])
+        done = self.call("script", "run", "--file", str(BATCH_TESTS), "--entry", "BatchTests.Run", "--args", args, timeout=TEST_TIMEOUT_SECONDS)
+        deadline = time.monotonic() + (TEST_TIMEOUT_SECONDS if done.returncode == 0 and not SYNC_TESTS else 5)
+        while not self.result.exists() and time.monotonic() < deadline:
+            time.sleep(COMPILE_POLL_SECONDS)
+        if not self.result.exists():
+            say(f"[실패] 시험이 돌지 않음: {(done.stderr or done.stdout).strip()[-500:]}")
+            return None
+        return parse_rows(self.result.read_text(encoding="utf-8"))
+
+    def run_playmode(self, name: str) -> list[batch.TestRow] | None:
+        started = self.call("test", "run", "--mode", "playmode", "--filter", name, "--async-tests", "true", timeout=120)
+        if started.returncode != 0:
+            return None
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = wait_test_status(self.unity, self.tree)
+        text = buffer.getvalue()
+        if code == 0 and not re.search(r"통과 [1-9]", text):
+            return None
+        failed = re.findall(r"^  실패: (.+)$", text, re.MULTILINE)
+        return [batch.TestRow(n, "Failed", 0, text.strip()[:500]) for n in failed] or ([batch.TestRow(name, "Passed", 0)] if code == 0 else None)
+
+
+def parse_rows(text: str) -> list[batch.TestRow]:
+    rows = []
+    for line in text.splitlines():
+        cells = line.split("\t")
+        if not line.startswith("#") and len(cells) >= 3:
+            rows.append(batch.TestRow(cells[2], cells[0], float(cells[1]), " ".join(cells[3:5]).strip()))
+    return rows
+
+
+def read_config(cwd: Path, commit: str) -> dict:
+    """그 커밋의 shine 설정에서 묶음 검증 값."""
+    for where in ("shine.config.json", "docs/shine.config.json", "Docs/shine.config.json"):
+        shown = git(cwd, "show", f"{commit}:{where}")
+        if shown.returncode == 0:
+            return json.loads(shown.stdout).get("batch", {})
+    return {}
+
+
+def tree_of(cwd: Path, branch: str) -> Path:
+    """그 분기를 꺼내 둔 워크트리(다른 세션의 분기를 대신 올릴 때). 없으면 지금 폴더."""
+    path = cwd
+    for line in git(cwd, "worktree", "list", "--porcelain").stdout.splitlines():
+        if line.startswith("worktree "):
+            path = Path(line[9:])
+        elif line == f"branch refs/heads/{branch}":
+            return path
+    return cwd
+
+
+def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str) -> str | None:
+    """유니티 없이 되는 시험을 먼저 통과해야 올릴 수 있다. 같은 내용이 통과했으면 건너뛴다. 실패면 이유."""
+    command = config.get("quickTest")
+    if not command:
+        return None
+    key = "quick:" + batch.content_key(cwd, sha, config.get("quickPaths", []))
+    if key in batch.read_passed(root):
+        return None
+    if git(cwd, "rev-parse", "HEAD").stdout.strip() != sha or tracked_changes(cwd):
+        return f"{cwd}의 커밋이 올릴 커밋과 다르거나 커밋 안 한 변경이 있음. 그 분기의 워크트리에서 부를 것"
+    say(f"[묶음] 유니티 없는 시험 먼저: {command}")
+    sys.stdout.flush()
+    with pool_log.Timer(root, "", who)("유니티 없는 시험"):
+        done = subprocess.run(shlex.split(command), cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if done.returncode != 0:
+        return "유니티 없는 시험 실패:\n" + (done.stdout + done.stderr).strip()[-3000:]
+    batch.remember_passed(root, key, 0)
+    return None
+
+
+def lead_batch(root: Path, args: argparse.Namespace, base: str, config: dict) -> None:
+    """자리가 나면 그때까지 올라온 것을 한 묶음으로 돌린다. 못 잡으면 그냥 돌아온다(부른 쪽이 다시 부름)."""
+    git(root, "fetch", "-q", "origin")
+    take = argparse.Namespace(**{**vars(args), "action": "take", "who": BATCH_WHO, "branch": base, "first": False})
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        taken = cmd_pool(take) == 0
+    if not taken:
+        if "[실패]" in buffer.getvalue():
+            say(buffer.getvalue().strip())
+        return
+    slot = next(s for s in args.slots.split(",") if read_lock(pool_paths(root, s)[0])[0] == BATCH_WHO)
+    subs, results = batch.collect(root), {}
+    try:
+        say(f"[묶음] {slot}에서 {len(subs)}개 시작: {', '.join(s.who for s in subs)}")
+        sys.stdout.flush()
+        editor = UnityEditor(shutil.which("unity") or "unity", root, slot)
+        results = batch.run_batch(root, editor.tree, base, subs, editor, config, editor.timer, say)
+    except Exception as error:  # 한 묶음이 깨져도 자리와 올린 세션을 붙잡아 두지 않는다
+        say(f"[실패] 묶음이 멈춤: {error}")
+        results = {s.who: batch.Outcome("오류", f"묶음이 멈춤: {error}") for s in subs}
+    finally:
+        for sub in subs:
+            batch.finish(root, sub, results.get(sub.who) or batch.Outcome("오류", "결과가 없음"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            cmd_pool(argparse.Namespace(**{**vars(args), "action": "free", "who": BATCH_WHO}))
+    announce(root, "묶음 검증 끝: " + ", ".join(f"{who} {outcome.status}" for who, outcome in results.items()))
+
+
+def cmd_submit(root: Path, args: argparse.Namespace) -> int:
+    """분기를 묶음에 올리고 결과를 기다린다(백그라운드로 한 번만 부른다)."""
+    cwd = Path.cwd()
+    branch = args.branch or git(cwd, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    sha = git(cwd, "rev-parse", "-q", "--verify", f"{branch}^{{commit}}").stdout.strip()
+    if not sha:
+        say(f"[실패] 분기를 찾지 못함: {branch}")
+        return 1
+    config = read_config(cwd, sha) or read_config(cwd, "HEAD")
+    cwd = tree_of(cwd, branch)
+    if not config.get("integrate"):
+        say('[실패] shine.config.json에 "batch": {"integrate": "<통합 분기>"}가 없음(이 분기에 최신 통합 분기를 합칠 것)')
+        return 1
+    done = batch.take_result(root, args.who, sha)
+    if done is None:
+        reason = quick_test(root, cwd, sha, config, args.who)
+        if reason:
+            say(f"[실패] {reason}")
+            return 1
+        split = lambda text: [name.strip() for name in text.split(",") if name.strip()]
+        batch.put(root, batch.Submission(args.who, branch, sha, split(args.filter), split(args.playmode), args.bake))
+        say(f"[묶음] {args.who} 올림: {branch} {sha[:8]}")
+        sys.stdout.flush()
+        if args.no_wait:
+            return 0
+        done = wait_result(root, args, sha, f"origin/{config['integrate']}", config)
+    if done is None:
+        say(f"[대기] {args.wait_minutes:.0f}분 안에 끝나지 않음. 올려 둔 것은 그대로이니 같은 명령을 다시 부를 것")
+        return 2
+    say(batch.describe(done))
+    return 0 if done.status == "통과" else 1
+
+
+def wait_result(root: Path, args: argparse.Namespace, sha: str, base: str, config: dict) -> batch.Outcome | None:
+    """결과를 기다린다. 진행자가 없으면 내가 진행자가 되어 묶음을 돌린다."""
+    deadline = time.monotonic() + args.wait_minutes * 60
+    leader = batch.Leader(root)
+    leading = False
+    try:
+        while time.monotonic() < deadline:
+            done = batch.take_result(root, args.who, sha)
+            if done:
+                return done
+            warn_long_holds(root)
+            if not leading:
+                leading = leader.acquire()
+                if leading:
+                    batch.recover(root)
+            if leading:
+                lead_batch(root, args, base, config)
+                if batch.batch_dir(root, "done", batch.file_of(args.who)).exists():
+                    continue
+            time.sleep(args.poll_seconds)
+    finally:
+        if leading:
+            leader.release()
+    return None
+
+
 def cmd_pool(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
+    if getattr(args, "wait_minutes", 0) is None:
+        args.wait_minutes = 240 if args.action == "submit" else 60
     slots = [s.strip() for s in args.slots.split(",") if s.strip()]
     # 잡기만 --slots 순서를 따른다. 보기·풀기·떠나기는 기본에서 빠진 main 자리도 본다(메인 세션이 --slots main으로 잡은 자리).
     if args.action != "take" and MAIN_SLOT not in slots:
@@ -571,6 +854,13 @@ def cmd_pool(args: argparse.Namespace) -> int:
             say(f"[풀] {slot}: {state} | {head}")
         waiting = [w for w, _ in read_queue(root)]
         say("[대기 줄] " + (" → ".join(waiting) if waiting else "없음"))
+        for title, where in (("묶음 도는 중", "running"), ("다음 묶음", "inbox")):
+            names = [path.stem for path in batch.batch_dir(root, where).glob("*.json")]
+            if names:
+                say(f"[{title}] {', '.join(names)}")
+        return 0
+    if args.action == "stats":
+        say(pool_log.stats(root, args.day or f"{datetime.now():%Y-%m-%d}"))
         return 0
     if not args.who:
         say("[실패] --who(세션 이름)가 필요합니다")
@@ -580,7 +870,9 @@ def cmd_pool(args: argparse.Namespace) -> int:
         say(f"[대기 줄] {args.who} 빠짐")
         return 0
     if args.action == "test":
-        return run_pool_test(root, slots, args.who, args.test_args or "")
+        return run_pool_test(root, slots, args.who, args.test_args or "", args.branch)
+    if args.action == "submit":
+        return cmd_submit(root, args)
     if args.action == "wait":
         return wait_for_slot(args)
     if args.action == "free":
@@ -607,10 +899,11 @@ def cmd_pool(args: argparse.Namespace) -> int:
                 if blocked:
                     say(f"[실패] {args.branch}를 꺼내지 않음: {blocked}")
                     return 1
-                moved = git(tree, "checkout", "-q", "--detach", args.branch)
-                if moved.returncode != 0:
-                    say(f"[실패] {args.branch}를 꺼내지 못함: {moved.stderr.strip()}")
+                wrong = check_out(tree, args.branch)
+                if wrong:
+                    say(f"[실패] {wrong}")
                     return 1
+                lock.with_suffix(".branch").write_text(args.branch, encoding="utf-8")
             say(f"[풀] {args.who}는 이미 {slot}을 잡고 있습니다. 거기서 테스트: {tree} (끝나면 crew.py pool free --who {args.who})")
             return 0
     # take: 줄 앞사람이 먼저
@@ -633,7 +926,7 @@ def cmd_pool(args: argparse.Namespace) -> int:
         leave_queue(root, args.who)
         _, tree = pool_paths(root, slot)
         say(f"[풀] {args.who}가 {slot}을 잡음")
-        say("테스트는 pool test로(새로 고침·컴파일 대기·빈 씬을 스스로 함)")
+        say("시험만 할 거면 자리를 풀고 pool submit(묶음 검증). 직접 잡는 것은 캡처·플레이 확인·측정만")
         say(f"테스트는 열린 에디터에 보낸다(unity test 일괄 실행은 열린 에디터와 충돌): {tree} (끝나면 crew.py pool free --who {args.who})")
         announce(root, f"풀 {slot}: {args.who} 사용 시작" + (f"({args.branch})" if args.branch else ""))
         return 0
@@ -724,15 +1017,20 @@ def build_parser() -> argparse.ArgumentParser:
     tree.set_defaults(func=cmd_worktree)
 
     pool = sub.add_parser("pool")
-    pool.add_argument("action", choices=["take", "free", "show", "leave", "test", "wait"])
-    pool.add_argument("--wait-minutes", type=float, default=60, help="wait: 이 시간 안에 자리가 안 나면 끝냄")
+    pool.add_argument("action", choices=["submit", "stats", "take", "free", "show", "leave", "test", "wait"])
+    pool.add_argument("--wait-minutes", type=float, help="wait·submit: 이 시간 안에 안 되면 끝냄(기본 wait 60분, submit 240분)")
     pool.add_argument("--poll-seconds", type=float, default=30, help="wait: 다시 볼 간격(사람·AI 턴이 아니라 이 스크립트가 봄)")
     pool.add_argument("--test-args", help='test에서 unity test에 넘길 인자, 예: "--mode editor --filter UiFinish,ShopRules"(쉼표로 여러 개, 새로 고침은 한 번)')
     pool.add_argument("--root", required=True)
     pool.add_argument("--slots", default="pool_a,pool_b", help="앞에서부터 잡음. 저장소 폴더(main)는 패널 원본이라 기본에서 뺌(2026-12-13), 메인 세션만 --slots main으로 씀")
     pool.add_argument("--who")
     pool.add_argument("--first", action="store_true", help="대기 줄 맨 앞에 선다(사용자 확인 같은 급한 일, 메인 세션만)")
-    pool.add_argument("--branch", help="그 자리 워크트리에 꺼낼 브랜치·커밋(커밋된 것만 테스트됨)")
+    pool.add_argument("--filter", default="", help="submit: 내 분기가 책임지는 시험 이름(쉼표로 여러 개). 실패가 누구 것인지 가리는 데 쓴다. 전체 EditMode는 늘 돈다")
+    pool.add_argument("--playmode", default="", help="submit: 같이 돌릴 PlayMode 시험 이름(쉼표로 여러 개)")
+    pool.add_argument("--bake", action="store_true", help="submit: 씬·프리팹을 다시 구워야 하는 변경")
+    pool.add_argument("--no-wait", action="store_true", help="submit: 올려만 두고 끝냄(결과는 같은 명령을 다시 부르면 받음)")
+    pool.add_argument("--day", help="stats: 날짜(기본 오늘)")
+    pool.add_argument("--branch", help="submit·take·test: 분기(submit은 기본 현재 분기). 그 자리 워크트리에 꺼낼 브랜치·커밋(커밋된 것만 테스트됨)")
     pool.set_defaults(func=cmd_pool)
 
     tidy = sub.add_parser("tidy")
