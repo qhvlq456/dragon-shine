@@ -16,7 +16,7 @@
 - 자식 세션을 띄울 수 없는 AI는 `sessions`를 비워 둔다.
 
 ## Claude Code 패널 올리기
-- 개발 중: `pane/`을 `~/.claude/dev-mods/<세션 id>/dragon-shine-planning-pane/`로 복사(`plugin-authoring` 개발 모드).
+- 개발 중: `pane/`을 `~/.claude/dev-mods/<세션 id>/dragon-shine-planning-pane/`에 **연결**한다(복사 금지, `plugin-authoring` 개발 모드). Windows: `New-Item -ItemType Junction -Path <설치 자리> -Target <이 저장소>\pane`, Mac·Linux: `ln -s`. 복사본이 있으면 `doctor.py`가 실패로 알린다.
 - 고정: `claude --plugin-dir <이 저장소>\pane`.
 - 검사: `claude plugin validate <이 저장소>\pane`.
 - 패널은 `shine.config.json`(루트·`docs/`·`Docs/`, 없으면 기본값)을 읽어 경로를 정한다. 4초마다 다시 읽는다.

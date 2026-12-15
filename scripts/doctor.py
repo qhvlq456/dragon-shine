@@ -131,6 +131,19 @@ def check_link(report: Report, root: Path) -> None:
     )
 
 
+def check_pane_copies(report: Report, mods: Path | None = None) -> None:
+    """패널 설치본은 원본 폴더 연결이어야 한다. 복사본이면 원본을 고쳐도 옛 패널이 돈다."""
+    mods = mods or Path.home() / ".claude" / "dev-mods"
+    original = os.path.normcase(os.path.realpath(SKILL_ROOT / "pane"))
+    installed = sorted(mods.glob("*/dragon-shine-planning-pane")) if mods.is_dir() else []
+    copies = [path for path in installed if os.path.normcase(os.path.realpath(path)) != original]
+    for path in copies:
+        report.fail(f"패널 설치본이 원본 연결이 아닌 복사본: {path}",
+                    f'복사본을 지우고 연결한다: New-Item -ItemType Junction -Path "{path}" -Target "{SKILL_ROOT / "pane"}"')
+    if installed and not copies:
+        report.ok(f"패널 설치본 {len(installed)}개 모두 원본 연결")
+
+
 def check_language_guard(report: Report) -> None:
     settings = Path.home() / ".claude" / "settings.json"
     text = settings.read_text(encoding="utf-8") if settings.is_file() else ""
@@ -170,6 +183,7 @@ def main(argv: list[str]) -> int:
     check_language_guard(report)
     check_process_guard(report)
     check_link(report, root)
+    check_pane_copies(report)
     print(f"\n결과: 실패 {report.failed} · 경고 {report.warned}")
     return 1 if report.failed else 0
 
