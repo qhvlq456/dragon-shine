@@ -58,7 +58,7 @@ class FakeEditor:
 
 
 class BatchTests(unittest.TestCase):
-    CONFIG = {"integrate": "main", "bake": ["굽기"], "generatedIgnore": ["Assets/Font*"], "testedPaths": ["Assets"]}
+    CONFIG = {"integrate": "main", "bake": ["굽기"], "generatedIgnore": ["Assets/Font*"], "testedPaths": ["Assets"], "generated": ["Assets/*.unity"]}
 
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -113,6 +113,13 @@ class BatchTests(unittest.TestCase):
         out = self.run_batch(subs, {"T.One": lambda tree: None})
         self.assertEqual([out[w].status for w in "abc"], ["통과", "충돌", "통과"])
         self.assertIn("Assets/base.txt", out["b"].note)
+
+    def test_conflict_only_in_baked_files_is_baked_again(self) -> None:
+        subs = [self.branch("a", "Game.unity", "a"), self.branch("b", "Game.unity", "b")]
+        out = self.run_batch(subs, {"T.One": lambda tree: None})
+        self.assertEqual([out[w].status for w in "ab"], ["통과", "통과"])
+        self.assertEqual(self.editor.calls.count("bake"), 1)
+        self.assertEqual(git(self.repo, "show", out["a"].ref + ":Assets/Game.unity"), "구움")
 
     def test_failing_branch_is_found_by_its_filter_and_taken_out(self) -> None:
         broken = lambda tree: "터짐" if (tree / "Assets" / "B.cs").exists() else None
