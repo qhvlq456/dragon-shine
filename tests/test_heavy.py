@@ -64,9 +64,20 @@ class HeavyTests(unittest.TestCase):
         self.log = self.here / "log.txt"
         self.log.touch()
         self.go = self.here / "go"
-        (self.here / "shine.config.json").write_text('{"heavy": {"threads": 2}}', encoding="utf-8")
-        for args in (["init", "-q"], ["add", "shine.config.json"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "설정"]):
-            subprocess.run(["git", *args], cwd=self.here, check=True, capture_output=True)
+        (self.here / "shine.config.json").write_text('{"heavy": {"slots": 1, "threads": 2}}', encoding="utf-8")
+        self.git("init", "-q")
+        self.commit()
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=self.here, check=True, capture_output=True)
+
+    def commit(self) -> None:
+        self.git("add", "shine.config.json")
+        self.git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "설정")
+
+    def setting(self, text: str) -> None:
+        (self.here / "shine.config.json").write_text(text, encoding="utf-8")
+        self.commit()
 
     def start(self, who: str, *command: str) -> subprocess.Popen:
         child = subprocess.Popen([sys.executable, CREW, "heavy", "--who", who, "--", *command], cwd=self.here,
@@ -147,7 +158,7 @@ class HeavyTests(unittest.TestCase):
 
     def test_leftover_mark_of_a_finished_seat_is_ignored(self) -> None:
         os.environ[heavy.TICKET_ENV] = str(self.here / "줄" / "queue" / "000000001.json")
-        with heavy.seat("a", "x", lambda _: None) as seat:
+        with heavy.seat("a", "x", lambda: heavy.Limit(1, 1), lambda _: None) as seat:
             self.assertIn("도는 중: a", heavy.describe())
             self.assertTrue(heavy.is_held(Path(seat.ticket)))
 
@@ -169,9 +180,40 @@ class HeavyTests(unittest.TestCase):
         self.assertTrue(env[heavy.TICKET_ENV], "자리 안에서 돌았다")
 
     def test_threads_come_from_the_end_and_never_exceed_what_is_there(self) -> None:
-        self.assertEqual(heavy.pick_threads(0b111111111111, 4), 0b111100000000)
-        self.assertEqual(heavy.pick_threads(0b0110, 4), 0b0110)
-        self.assertEqual(heavy.pick_threads(0b1111, None), 0b1111)
+        self.assertEqual([heavy.lane_threads(0b111111111111, 4, lane) for lane in range(3)], [0b111100000000, 0b11110000, 0b1111])
+        self.assertEqual(heavy.lane_threads(0b10110, 1, 1), 0b100)
+
+    @unittest.skipUnless((os.cpu_count() or 1) >= 4, "스레드 4개가 있어야 둘로 나눔")
+    def test_two_slots_run_together_on_separate_threads(self) -> None:
+        self.setting('{"heavy": {"slots": 2, "threads": 2}}')
+        both = [self.mark(who, self.go) for who in "ab"]
+        self.assertTrue(until(lambda: len(self.lines()) == 2), "둘이 같이 돈다")
+        third = self.mark("c")
+        self.assertTrue(until(lambda: "c(앞에" in heavy.describe()), heavy.describe())
+        with heavy.locked(heavy.folder() / "state"):
+            self.assertEqual(sorted(info["lane"] for _, info in heavy.live(heavy.QUEUE) if info["running"]), [0, 1])
+        self.assertEqual(len(self.lines()), 2, "셋째는 기다린다")
+        self.go.touch()
+        self.assertEqual([child.wait(WAIT_SECONDS) for child in (*both, third)], [0, 0, 0])
+
+    def test_missing_or_bad_numbers_stop_and_say_where_to_write(self) -> None:
+        for text in ("{}", '{"heavy": {"slots": 1}}', '{"heavy": {"slots": 0, "threads": 2}}', '{"heavy": {"slots": 1, "threads": "2"}}',
+                     '{"heavy": {"slots": true, "threads": 2}}'):
+            with self.subTest(text):
+                self.setting(text)
+                child = self.mark("a")
+                out = child.communicate(timeout=WAIT_SECONDS)[0]
+                self.assertEqual(child.returncode, 2, out)
+                self.assertRegex(out, r'shine\.config\.json 맨 바깥에 "heavy": \{"(slots|threads)": 개수\}')
+        self.setting('{"heavy": {"slots": 99, "threads": 99}}')
+        self.assertIn("보다 많음", self.mark("a").communicate(timeout=WAIT_SECONDS)[0])
+        self.assertEqual(self.lines(), [], "명령은 한 번도 돌지 않았다")
+
+    def test_root_option_borrows_another_projects_numbers(self) -> None:
+        with tempfile.TemporaryDirectory() as bare:
+            done = subprocess.run([sys.executable, CREW, "heavy", "--root", str(self.here), "--", sys.executable, "-c", "print('돎')"],
+                                  cwd=bare, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "돎"), done.stderr)
 
 
 if __name__ == "__main__":

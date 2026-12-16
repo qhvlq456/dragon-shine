@@ -8,10 +8,12 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "scripts"))
@@ -25,7 +27,7 @@ os.environ["DRAGON_SHINE_HEAVY_DIR"] = tempfile.mkdtemp()  # 진짜 무거운 �
 
 
 def git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+    return batch.must(cwd, *args)
 
 
 class FakeEditor:
@@ -159,6 +161,32 @@ class BatchTests(unittest.TestCase):
         subs = [self.branch("a", "A.cs", "a", filters=["BagTests"]), self.branch("b", "B.cs", "b"), self.branch("c", "C.cs", "c")]
         out = self.run_batch(subs, {"T.BagTests.X": broken})
         self.assertEqual([out[w].status for w in "abc"], ["통과", "실패", "통과"])
+
+    @unittest.skipUnless(os.name == "nt", "열린 파일을 바꾸지 못하는 것은 윈도우뿐")
+    def test_git_file_held_for_a_moment_is_not_a_conflict(self) -> None:
+        """백신 같은 다른 프로그램이 git 파일을 잠깐 쥐면 git이 반쯤 하다 끝난다. 멀쩡한 분기를 충돌로 돌려보내면 안 된다."""
+        inside, real, held = self.repo / ".git" / "worktrees" / "pool_a", subprocess.run, []
+
+        def holding(command, *args, **options):
+            step = next((word for word in ("merge", "commit", "checkout") if word in command), "")
+            if step and step not in held:
+                held.append(step)
+                handle = (inside / ("HEAD" if step == "commit" else "index")).open("rb")
+                threading.Timer(0.5, handle.close).start()
+            return real(command, *args, **options)
+
+        subs = [self.branch("a", "A.cs", "a"), self.branch("b", "B.cs", "b")]
+        with mock.patch.object(subprocess, "run", holding):
+            out = self.run_batch(subs, {"T.One": lambda tree: None})
+        self.assertEqual(sorted(held), ["checkout", "commit", "merge"])
+        self.assertEqual([out[w].status for w in "ab"], ["통과", "통과"])
+        self.assertEqual(git(self.tree, "status", "--porcelain"), "")
+
+    def test_merge_that_fails_without_conflict_says_so(self) -> None:
+        broken = batch.Submission(who="a", branch="a", sha="0" * 39 + "1")
+        out = self.run_batch([broken, self.branch("b", "B.cs", "b")], {"T.One": lambda tree: None})
+        self.assertEqual([out[w].status for w in "ab"], ["오류", "통과"])
+        self.assertNotIn("충돌", out["a"].note)
 
     def test_failure_nobody_owns_is_reported_to_all(self) -> None:
         subs = [self.branch("a", "A.cs", "a"), self.branch("b", "B.cs", "b")]

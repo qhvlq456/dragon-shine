@@ -1,4 +1,6 @@
-"""패널 설치본이 복사본이면 doctor가 실패로 알리는지 확인한다."""
+"""패널 설치본이 복사본이거나 세션마다 프로그램을 띄우는 연결이 있으면 doctor가 실패로 알리는지 확인한다."""
+import contextlib
+import io
 import shutil
 import subprocess
 import sys
@@ -37,6 +39,35 @@ class PaneCopies(unittest.TestCase):
         else:
             self.target.symlink_to(ROOT / "pane")
         self.assertEqual(self.check(), 0)
+
+
+class SessionPrograms(unittest.TestCase):
+    def check(self, text=None):
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as out:
+            if text is not None:
+                (Path(folder) / ".mcp.json").write_text(text, encoding="utf-8")
+            report = doctor.Report()
+            doctor.check_session_programs(report, Path(folder))
+        return report.failed, out.getvalue()
+
+    def test_command_fails_with_names_but_never_shows_values(self):
+        failed, out = self.check('{"mcpServers": {"그림": {"command": "npx", "args": ["--key=비밀1"], "env": {"KEY": "비밀2"}},'
+                                 ' "문서": {"url": "https://a.test/비밀3", "headers": {"Authorization": "비밀4"}}}}')
+        self.assertEqual(failed, 1)
+        self.assertIn("그림", out)
+        self.assertIn("url", out)
+        self.assertNotIn("문서", out)
+        self.assertNotIn("비밀", out)
+
+    def test_url_only_or_no_file_passes(self):
+        self.assertEqual(self.check('{"mcpServers": {"문서": {"url": "https://a.test"}}}')[0], 0)
+        self.assertEqual(self.check()[0], 0)
+
+    def test_broken_file_is_reported(self):
+        for text in ('{"mcpServers": {"KEY": "비밀"', '[]', '{"mcpServers": ["비밀"]}', '{"mcpServers": {"그림": "비밀"}}'):
+            failed, out = self.check(text)
+            self.assertEqual(failed, 1, text)
+            self.assertNotIn("비밀", out)
 
 
 if __name__ == "__main__":
