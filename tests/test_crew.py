@@ -33,7 +33,7 @@ def run(*args: str) -> tuple[int, str]:
 
 
 def git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+    return crew.batch.must(cwd, *args)
 
 
 class ImportTests(unittest.TestCase):

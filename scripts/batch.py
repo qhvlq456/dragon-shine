@@ -66,12 +66,29 @@ class Editor(Protocol):
     def run_playmode(self, name: str) -> list[TestRow] | None: ...
 
 
-def git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+# 다른 프로그램(백신 등)이 git 파일을 잠깐 쥐고 있을 때 나는 글. git은 0.1초도 안 기다리고 끝난다.
+HELD_FILE = re.compile(r"unable to write|could not write|couldn't set '|unable to create '.*\.lock'|unable to unlink", re.IGNORECASE)
+HELD_PAUSES = (0.2, 0.5, 1, 2, 4)
 
 
-def must(cwd: Path, *args: str) -> str:
-    done = git(cwd, *args)
+def git(cwd: Path, *args: str, stdin: str | None = None, undo: Callable[[], None] | None = None) -> subprocess.CompletedProcess[str]:
+    """git 파일이 잠깐 잠겨 쓰지 못한 것이면 기다렸다가 다시 한다. undo = 다시 하기 전에 반쯤 한 것을 지우는 일."""
+    def once() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=cwd, input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+    done = once()
+    for pause in HELD_PAUSES:
+        if done.returncode == 0 or not HELD_FILE.search(done.stderr):
+            break
+        time.sleep(pause)
+        if undo:
+            undo()
+        done = once()
+    return done
+
+
+def must(cwd: Path, *args: str, **options) -> str:
+    done = git(cwd, *args, **options)
     if done.returncode != 0:
         raise RuntimeError(f"git {' '.join(args[:3])}: {done.stderr.strip()[-300:]}")
     return done.stdout.strip()
@@ -238,22 +255,29 @@ class Batch:
         self.out: dict[str, Outcome] = {}
         self.note: list[str] = []
 
-    def merge(self, subs: list[Submission], drop_conflicts: bool) -> list[Submission]:
-        """통합 분기에서 새로 시작해 차례로 합친다. 충돌 난 분기는 빼고 돌려보낸다."""
+    def wipe(self) -> None:
+        """커밋 안 된 것을 모두 지운다(에디터가 쓰는 폴더는 남김)."""
         must(self.tree, "reset", "-q", "--hard")
         must(self.tree, "clean", "-qfd", *(arg for name in CLEAN_KEEP for arg in ("-e", name)))
-        must(self.tree, "checkout", "-q", "--detach", self.base)
+
+    def merge(self, subs: list[Submission], drop_conflicts: bool) -> list[Submission]:
+        """통합 분기에서 새로 시작해 차례로 합친다. 충돌 난 분기는 빼고 돌려보낸다."""
+        self.wipe()
+        must(self.tree, "checkout", "-q", "--detach", self.base, undo=self.wipe)
         merged = []
         for sub in subs:
-            done = git(self.tree, "merge", "-q", "--no-ff", "-m", f"합침(묶음): {sub.branch}", sub.sha)
+            done = git(self.tree, "merge", "-q", "--no-ff", "-m", f"합침(묶음): {sub.branch}", sub.sha, undo=self.wipe)
             if done.returncode == 0:
                 merged.append(sub)
                 continue
             files = must(self.tree, "diff", "--name-only", "--diff-filter=U").splitlines()
-            git(self.tree, "merge", "--abort")
-            reason = f"최신 통합 분기를 합치고 다시 올릴 것. 충돌: {', '.join(files[:8]) or done.stderr.strip()[-200:]}"
-            if drop_conflicts:
-                self.out[sub.who] = Outcome("충돌", reason)
+            self.wipe()
+            if not drop_conflicts:
+                continue
+            if files:
+                self.out[sub.who] = Outcome("충돌", f"최신 통합 분기를 합치고 다시 올릴 것. 충돌: {', '.join(files[:8])}")
+            else:
+                self.out[sub.who] = Outcome("오류", f"합치지 못함. 그대로 다시 올릴 것: {done.stderr.strip()[-200:]}")
         return merged
 
     def commit_generated(self, baked: bool) -> None:
@@ -267,8 +291,7 @@ class Batch:
                 paths.append(path)
         if not paths:
             return
-        subprocess.run(["git", "add", "-A", "--pathspec-from-file=-"], cwd=self.tree, input="\n".join(paths), text=True, encoding="utf-8",
-                       capture_output=True, check=True)
+        must(self.tree, "add", "-A", "--pathspec-from-file=-", stdin="\n".join(paths))
         must(self.tree, "commit", "-qm", "묶음 생성물: 에디터가 만든 " + ("씬·프리팹·.meta" if baked else ".meta"))
         self.note.append(f"생성물 {len(paths)}개 포함")
 
