@@ -63,10 +63,12 @@
 | `lock take/free/show --file F --who 세션` | 하나뿐인 에디터 차례(30분 넘으면 주인에게 물음) | `lock take --file <프로젝트>/Temp/editor.lock --who growth` |
 | `worktree check 폴더` | 세션을 닫기 전 점검(커밋 안 한 변경, 앞선 커밋) | `worktree check .claude/worktrees/growth` |
 | `worktree rename 폴더 역할` | 브랜치 `claude/역할` + 폴더 이동(커밋 유지) | `worktree rename .claude/worktrees/ui-ux-design-1f0703 uiux` |
+| `pool submit --who 대장 --branch 묶음분기` | 합치기·자리·굽기·시험·비우기를 한 번에 | `pool submit --who lead_ui --branch claude/batch-ui --bake` |
 
 ## 5. 지휘 구조 (메인 + 자식)
 - 메인 1(지휘·병합 관문) + 분야 자식 최대 4(예: 전투·성장·UI/UX·밸런스). 새 자식 세션은 만들지 않고, 일은 기존 세션에 메시지로 보낸다.
 - 자식은 자기 브랜치에서 커밋하고 자기 분야 시험만 통과시켜 올린다. 합치기와 전체 테스트, 기본 브랜치 올리기는 메인이 한다(dragon-shine-unity-verify 5장).
+- 자식이 넷 이상이면 분야 대장 세션이 자식들의 분기를 묶어 한 번에 시험하고 메인에 보고한다(`references/command-center.md` 6-5장). 효과는 `scripts/effect.py`로 잰다.
 - 세션 사이 메시지: 첫 줄에 결론, 10줄 이내, 로그 원문 대신 경로와 숫자.
 - 한 세션에서 권한이 거부된 작업을 다른 세션이 대신 하지 않는다. 사용자에게 넘긴다.
 - 유니티 에디터가 하나뿐인 프로젝트는 차례를 지킨다: 테스트 전에 `crew.py lock take`, push가 끝나면 `lock free`.

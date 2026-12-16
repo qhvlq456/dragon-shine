@@ -15,6 +15,7 @@ description: 유니티 게임 계획·진행 관리 모드(어느 AI든). 마일
 | `scripts/shine.py` | `show`·`check`·`now`·`log`·`need`·`session`·`init`. 표준 라이브러리만 |
 | `scripts/doctor.py`, `SETUP.md` | 세션 첫 시작, 환경 점검 |
 | `scripts/crew.py` | 세션 운영(이름 검사·에디터 차례·워크트리) |
+| `scripts/effect.py` | 일하는 방식을 바꾼 효과 재기(자리 시간·토큰·합쳐진 커밋) |
 | `references/auto-run.md` | 우리 스킬 공통: 알아서 진행, 추천·제안 고르기 |
 | `references/milestone-close.md` | 마일스톤이 main에 들어간 직후 정리 체크리스트(git·세션·찌꺼기·로그·기억·환경 측정) |
 | `references/flows.md` | 아래 흐름 이름에 해당할 때 |
