@@ -20,6 +20,7 @@ sys.path.insert(0, str(SKILL / "scripts"))
 
 import crew  # noqa: E402
 
+os.environ["DRAGON_SHINE_HEAVY_DIR"] = tempfile.mkdtemp()  # 진짜 무거운 시험 줄과 섞이지 않게
 os.environ["DIALOG_GUARD_OFF"] = "1"  # 테스트가 창 지킴이를 띄우지 않게
 
 

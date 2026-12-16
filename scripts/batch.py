@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import hashlib
 import json
@@ -19,6 +20,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Protocol
+
+import heavy
 
 LEADER_STALE_SECONDS = 90
 BEAT_SECONDS = 10
@@ -362,7 +365,8 @@ class Batch:
         else:
             for key in {content_key(self.tree, "HEAD", paths), source_key} - {""}:
                 remember_passed(self.root, key, len(rows))
-        subs = self.play(subs)
+        with heavy.playing("묶음") if any(s.playmode for s in subs) else contextlib.nullcontext():
+            subs = self.play(subs)
         self.accept(subs, len(rows))
 
     def play(self, subs: list[Submission]) -> list[Submission]:

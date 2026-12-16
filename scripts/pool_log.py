@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Iterator
 
 HOLD = "자리"  # 잡은 때부터 풀 때까지. 나머지 단계는 이 안에서 일어난다.
-OUTSIDE = ("기다림", "유니티 없는 시험")  # 자리를 잡지 않은 채 쓴 시간
+HEAVY_WAIT = "무거운 시험 차례 기다림"
+OUTSIDE = ("기다림", HEAVY_WAIT, "유니티 없는 시험")  # 자리를 잡지 않은 채 쓴 시간
 
 
 def log_path(root: Path) -> Path:

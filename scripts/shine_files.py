@@ -24,7 +24,7 @@ def shared_root(root: Path) -> Path:
     return common.parent if common.name == ".git" else root
 
 
-def _try_lock(handle: int) -> bool:
+def try_lock(handle: int) -> bool:
     try:
         if os.name == "nt":
             import msvcrt
@@ -44,7 +44,7 @@ def locked(path: Path) -> Iterator[None]:
     handle = os.open(path.parent / "state.lock", os.O_CREAT | os.O_RDWR)
     try:
         deadline = time.monotonic() + LOCK_WAIT_SECONDS
-        while not _try_lock(handle):
+        while not try_lock(handle):
             if time.monotonic() > deadline:
                 raise TimeoutError(f"{path.name}: 다른 세션이 {LOCK_WAIT_SECONDS}초 넘게 쓰고 있음. 다시 부를 것")
             time.sleep(RETRY_SECONDS)

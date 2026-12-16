@@ -18,7 +18,10 @@ sys.path.insert(0, str(SKILL / "scripts"))
 os.environ["DIALOG_GUARD_OFF"] = "1"
 
 import batch  # noqa: E402
+import heavy  # noqa: E402
 import pool_log  # noqa: E402
+
+os.environ["DRAGON_SHINE_HEAVY_DIR"] = tempfile.mkdtemp()  # 진짜 무거운 시험 줄과 섞이지 않게
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -111,6 +114,20 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(out[name].status, "통과")
             self.assertEqual(ran, expected)
             self.assertEqual(editor.calls[-1], "full", "맞춘 뒤에 시험")
+
+    def test_playmode_holds_off_heavy_tests_until_it_ends(self) -> None:
+        def playing() -> int:
+            with heavy.locked(heavy.folder() / "state"):
+                return len(heavy.live(heavy.PLAY))
+
+        editor = FakeEditor(self.tree, {"T.One": lambda tree: None})
+        seen, full, play = [], editor.run_tests, editor.run_playmode
+        editor.run_tests = lambda groups: seen.append(("전체", playing())) or full(groups)
+        editor.run_playmode = lambda name: seen.append((name, playing())) or play(name)
+        out = self.run_batch([self.branch("a", "A.cs", "a", playmode=["P.One", "P.Two"])], {}, editor)
+        self.assertEqual(out["a"].status, "통과")
+        self.assertEqual(seen, [("전체", 0), ("P.One", 1), ("P.Two", 1)])
+        self.assertEqual(playing(), 0)
 
     def test_bake_runs_once_and_ignored_files_stay_out(self) -> None:
         subs = [self.branch("a", "A.cs", "a", bake=True), self.branch("b", "B.cs", "b", bake=True)]

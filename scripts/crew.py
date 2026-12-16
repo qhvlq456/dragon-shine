@@ -6,6 +6,7 @@ worktree check 폴더      세션을 닫기 전 점검(커밋 안 한 변경, �
 worktree rename 폴더 역할 브랜치 이름 바꾸기 + 폴더 옮기기(커밋 유지)
 pool submit              시험은 이걸로: 분기를 올려 두면 다른 분기와 한 묶음으로 합쳐 에디터 한 번으로 시험하고 결과를 준다(batch.py)
 pool take|free|show|leave 자리 직접 잡기(캡처·플레이 확인·측정만). 없으면 대기 줄, 잡고 풀 때 패널 기록
+heavy -- 명령            무거운 시험을 컴퓨터 전체에서 하나씩만, 스레드·우선순위를 눌러 돌림(heavy.py)
 pool stats               단계별로 걸린 시간의 하루 합(pool_log.py)
 tidy --root 저장소       모든 워크트리 표: 브랜치·안 올린 변경·main에 없는 커밋·유니티 에디터 열림 → 정리 판정
 
@@ -25,6 +26,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -32,6 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import batch  # noqa: E402
 import dialog_guard  # noqa: E402
+import heavy  # noqa: E402
 import pool_log  # noqa: E402
 
 NAME_RULE = re.compile(r"^[a-z]+(_[a-z]+)?$")
@@ -42,7 +45,7 @@ MOVE_WAIT_SECONDS = 0.5
 
 
 def say(text: str) -> None:
-    print(text)
+    print(text, flush=True)  # 뒤이어 도는 명령의 글보다 먼저 나오게
 
 
 def git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -582,12 +585,13 @@ def run_pool_test(root: Path, slots: list[str], who: str, test_args: str, branch
                     codes.append(subprocess.run([unity, "command", "test", "run", *one, *extra, "--project-path", str(tree)]).returncode)
             return 1 if any(codes) else 0
         cmd = [unity, "command", "test", "run", *args, *extra, "--project-path", str(tree)]
-        started = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if started.returncode != 0:
-            say(f"[실패] PlayMode 시작: {(started.stdout + started.stderr).strip()[:300]}")
-            return 1
-        with timer("시험"):
-            return wait_test_status(unity, tree)
+        with heavy.playing(who):
+            started = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if started.returncode != 0:
+                say(f"[실패] PlayMode 시작: {(started.stdout + started.stderr).strip()[:300]}")
+                return 1
+            with timer("시험"):
+                return wait_test_status(unity, tree)
     say(f"[실패] {who}가 잡은 자리가 없습니다(먼저 pool take)")
     return 1
 
@@ -702,12 +706,12 @@ def parse_rows(text: str) -> list[batch.TestRow]:
     return rows
 
 
-def read_config(cwd: Path, commit: str) -> dict:
-    """그 커밋의 shine 설정에서 묶음 검증 값."""
+def read_config(cwd: Path, commit: str, section: str = "batch") -> dict:
+    """그 커밋의 shine 설정에서 한 칸(기본은 묶음 검증 값)."""
     for where in ("shine.config.json", "docs/shine.config.json", "Docs/shine.config.json"):
         shown = git(cwd, "show", f"{commit}:{where}")
         if shown.returncode == 0:
-            return json.loads(shown.stdout).get("batch", {})
+            return json.loads(shown.stdout).get(section, {})
     return {}
 
 
@@ -722,24 +726,56 @@ def tree_of(cwd: Path, branch: str) -> Path:
     return cwd
 
 
+def heavy_threads(cwd: Path) -> int | None:
+    """무거운 시험이 쓸 스레드 수. 이 분기의 설정에 없으면 통합 분기의 설정을 본다."""
+    integrate = read_config(cwd, "HEAD").get("integrate", "")
+    threads = (read_config(cwd, "HEAD", "heavy") or read_config(cwd, f"origin/{integrate}", "heavy")).get("threads")
+    if not threads:
+        say('[무거운 시험] shine.config.json에 "heavy": {"threads": 수}가 없어 스레드 수는 묶지 않음')
+    return threads
+
+
+def cmd_heavy(args: argparse.Namespace) -> int:
+    if not args.run:
+        say("[실패] 돌릴 명령이 없음: crew.py heavy -- <명령>")
+        return 2
+    cwd = Path.cwd()
+    who = args.who or git(cwd, "branch", "--show-current").stdout.strip() or cwd.name
+    with heavy.seat(who, shlex.join(args.run), say) as seat:
+        return seat.run(args.run, cwd, heavy_threads(cwd))
+
+
 def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str) -> str | None:
     """유니티 없이 되는 시험을 먼저 통과해야 올릴 수 있다. 같은 내용이 통과했으면 건너뛴다. 실패면 이유."""
     command = config.get("quickTest")
     if not command:
         return None
     key = "quick:" + batch.content_key(cwd, sha, config.get("quickPaths", []))
+
+    def changed() -> str | None:
+        if git(cwd, "rev-parse", "HEAD").stdout.strip() != sha or tracked_changes(cwd):
+            return f"{cwd}의 커밋이 올릴 커밋과 다르거나 커밋 안 한 변경이 있음. 그 분기의 워크트리에서 부를 것"
+        return None
+
     if key in batch.read_passed(root):
         return None
-    if git(cwd, "rev-parse", "HEAD").stdout.strip() != sha or tracked_changes(cwd):
-        return f"{cwd}의 커밋이 올릴 커밋과 다르거나 커밋 안 한 변경이 있음. 그 분기의 워크트리에서 부를 것"
-    say(f"[묶음] 유니티 없는 시험 먼저: {command}")
-    sys.stdout.flush()
-    with pool_log.Timer(root, "", who)("유니티 없는 시험"):
-        # 빌드 프로세스가 끝난 뒤에도 남아 다음 시험의 CPU·메모리를 먹지 않게 한다
-        env = {**os.environ, "MSBUILDDISABLENODEREUSE": "1"}
-        done = subprocess.run(shlex.split(command), cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
-    if done.returncode != 0:
-        return "유니티 없는 시험 실패:\n" + (done.stdout + done.stderr).strip()[-3000:]
+    if reason := changed():
+        return reason
+    with heavy.seat(who, command, say) as seat, tempfile.TemporaryFile() as out:
+        if seat.waited:
+            pool_log.record(root, "", who, pool_log.HEAVY_WAIT, seat.waited)
+            # 기다리는 사이 같은 내용이 통과했거나 폴더가 바뀌었을 수 있다
+            if key in batch.read_passed(root):
+                return None
+            if reason := changed():
+                return reason
+        say(f"[묶음] 유니티 없는 시험 먼저: {command}")
+        with pool_log.Timer(root, "", who)("유니티 없는 시험"):
+            code = seat.run(shlex.split(command), cwd, heavy_threads(cwd), out)
+        out.seek(0)
+        text = out.read().decode("utf-8", errors="replace")
+    if code != 0:
+        return "유니티 없는 시험 실패:\n" + text.strip()[-3000:]
     batch.remember_passed(root, key, 0)
     return None
 
@@ -867,6 +903,7 @@ def cmd_pool(args: argparse.Namespace) -> int:
             names = [path.stem for path in batch.batch_dir(root, where).glob("*.json")]
             if names:
                 say(f"[{title}] {', '.join(names)}")
+        say(heavy.describe())
         return 0
     if args.action == "stats":
         say(pool_log.stats(root, args.day or f"{datetime.now():%Y-%m-%d}"))
@@ -1042,6 +1079,10 @@ def build_parser() -> argparse.ArgumentParser:
     pool.add_argument("--branch", help="submit·take·test: 분기(submit은 기본 현재 분기). 그 자리 워크트리에 꺼낼 브랜치·커밋(커밋된 것만 테스트됨)")
     pool.set_defaults(func=cmd_pool)
 
+    heavy_run = sub.add_parser("heavy", usage="crew.py heavy [--who 이름] -- <명령>")
+    heavy_run.add_argument("--who", help="줄에 보일 이름(기본 현재 분기)")
+    heavy_run.set_defaults(func=cmd_heavy)
+
     tidy = sub.add_parser("tidy")
     tidy.add_argument("--root", required=True)
     tidy.add_argument("--base", default="origin/main")
@@ -1053,7 +1094,13 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    argv = sys.argv[1:] if argv is None else argv
+    command: list[str] = []
+    if argv[:1] == ["heavy"] and "--" in argv:  # -- 뒤는 남의 명령이라 해석하지 않고 그대로 둔다
+        cut = argv.index("--")
+        argv, command = argv[:cut], argv[cut + 1:]
     args = build_parser().parse_args(argv)
+    args.run = command
     if args.command == "worktree" and args.action == "rename" and not args.role:
         say("[실패] rename에는 역할 이름이 필요합니다")
         return 2
