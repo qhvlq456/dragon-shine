@@ -24,7 +24,6 @@ TODO, MAKING, TESTED, MERGED, DONE = STEPS
 STAGE_STEPS = ("만드는 중", "합치는 중", "시험 중", "피드백 받는 중", "끝남")
 TITLE_MAX = 60
 BOARD_FILE = ".shine/board.json"
-CHECKS_FILE = ".shine/board-checks.json"  # 패널만 쓴다: 사용자가 누른 ☑
 LOG_FILE = ".shine/board-log.jsonl"
 DEFAULT_STAGES_HEADING = "중간 단계"
 FEEDBACK_HERE = "지금"
@@ -130,16 +129,6 @@ def empty() -> dict:
 def read(root: Path) -> dict | None:
     path = root / BOARD_FILE
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-
-
-def read_checks(root: Path) -> dict:
-    path = root / CHECKS_FILE
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-
-
-def is_checked(item: dict, checks: dict) -> bool:
-    """사용자가 패널에서 확인 표시를 눌렀나. 다시 물으면(asked가 바뀌면) 표시는 무효다."""
-    return bool(item["see"]) and checks.get(str(item["id"])) == item["asked"]
 
 
 class Edit:
@@ -292,8 +281,6 @@ def apply_fields(edit: Edit, item: dict, args: argparse.Namespace) -> None:
         item["detail"] = read_detail(args)
     if args.file is not None:
         item["files"] = [f.strip() for f in args.file if f.strip()]
-    if args.see is not None:
-        item["see"], item["asked"] = args.see.strip(), now() if args.see.strip() else ""
     if args.feedback is not None:
         item["feedback"] = feedback_stage(edit.data, args.feedback) if args.feedback else ""
     if args.branch is not None:
@@ -304,7 +291,7 @@ def apply_fields(edit: Edit, item: dict, args: argparse.Namespace) -> None:
         item["step"] = args.step
         item["approved"] = (args.approved or "").strip() if args.step == DONE else ""
         if args.step == DONE:
-            item.update(see="", asked="", blocked="")
+            item["blocked"] = ""
 
 
 def cmd_add(project: Project, args: argparse.Namespace) -> int:
@@ -316,7 +303,7 @@ def cmd_add(project: Project, args: argparse.Namespace) -> int:
             print(f"이미 있음: #{same['id']} {title}")
             return 0
         item = {"id": data["next"], "area": area, "group": group, "title": title, "step": TODO, "owner": "", "blocked": "",
-                "branch": "", "start": "", "tip": "", "see": "", "asked": "", "detail": "", "files": [], "feedback": "", "approved": "", "added": now()[:10]}
+                "branch": "", "start": "", "tip": "", "detail": "", "files": [], "feedback": "", "approved": "", "added": now()[:10]}
         apply_fields(edit, item, args)
         data["next"] += 1
         data["items"].append(item)
@@ -336,7 +323,7 @@ def cmd_set(project: Project, args: argparse.Namespace) -> int:
             if args.title is not None:
                 item["title"] = check_title(args.title)
             apply_fields(edit, item, args)
-            changed = {key: item[key] for key in item if item[key] != old[key] and key not in ("start", "tip", "asked")}
+            changed = {key: item[key] for key in item if item[key] != old[key] and key not in ("start", "tip")}
             if changed:
                 edit.log("고침", item, **{f"new_{key}": value for key, value in changed.items()})
             print(f"#{item['id']} {item['title']} — {item['step']}" + ("" if changed else " (바뀐 것 없음)"))
@@ -443,11 +430,10 @@ def stage_line(data: dict) -> str:
     return "중간 단계: " + " → ".join(marks)
 
 
-def item_line(item: dict, checked: bool) -> str:
+def item_line(item: dict) -> str:
     line = f"#{item['id']} {item['title']} — {item['step']}"
     line += f" [피드백 · {item['feedback']}]" if item["feedback"] else ""
-    line += f" ⛔ {item['blocked']}" if item["blocked"] else ""
-    return line + (f" {'☑ 확인함' if checked else '👀 볼 것'}: {item['see']}" if item["see"] else "")
+    return line + (f" ⛔ {item['blocked']}" if item["blocked"] else "")
 
 
 def areas_in_order(data: dict) -> list[str]:
@@ -455,7 +441,6 @@ def areas_in_order(data: dict) -> list[str]:
 
 
 def show(root: Path, data: dict, only: str = "", owner: str = "") -> None:
-    checks = read_checks(root)
     owners = {a["area"]: a["owner"] for a in data["areas"]}
     items = data["items"]
     print(f"[{data['milestone'] or '마일스톤 없음'} 현황판] 끝남 {sum(i['step'] == DONE for i in items)}/{len(items)} · 갱신 {data['updated']}")
@@ -467,11 +452,10 @@ def show(root: Path, data: dict, only: str = "", owner: str = "") -> None:
         if (only and only != area) or not mine:
             continue
         print(f"\n{area} {bar(mine)} {sum(i['step'] == DONE for i in mine)}/{len(mine)}  ({owners.get(area, '담당 없음')})")
-        waiting = lambda i: not (i["see"] and not is_checked(i, checks))
-        for group in dict.fromkeys(i["group"] for i in sorted(mine, key=waiting)):
+        for group in dict.fromkeys(i["group"] for i in mine):
             print(f"  {group}")
-            for item in sorted((i for i in mine if i["group"] == group), key=waiting):
-                print(f"    {item_line(item, is_checked(item, checks))}")
+            for item in (i for i in mine if i["group"] == group):
+                print(f"    {item_line(item)}")
 
 
 def cmd_show(project: Project, args: argparse.Namespace) -> int:
@@ -482,7 +466,7 @@ def cmd_show(project: Project, args: argparse.Namespace) -> int:
         item = next((i for i in data["items"] if i["id"] == int(args.target)), None)
         if not item:
             raise BoardError(f"없는 번호: {args.target}")
-        print(f"{item['area']} › {item['group']}\n{item_line(item, is_checked(item, read_checks(project.root)))}")
+        print(f"{item['area']} › {item['group']}\n{item_line(item)}")
         print("\n".join(text for text in [f"분기: {item['branch']}" if item["branch"] else "", item["detail"], *item["files"]] if text))
         return 0
     show(project.root, data, args.target, args.owner)
@@ -498,7 +482,6 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         parser.add_argument("--approved", help="끝남으로 올릴 때: 사용자가 승인한 날짜와 말")
         parser.add_argument("--branch", help="이 일이 들어가는 분기. sync가 이것으로 단계를 올린다")
         parser.add_argument("--blocked", help="막힌 이유 한 줄(풀리면 빈 글)")
-        parser.add_argument("--see", help="사용자가 볼 것: 무엇을 어떻게 보거나 고르면 되는지 한 줄(처리했으면 빈 글)")
         parser.add_argument("--detail", help="누르면 보이는 설명(마크다운): 무엇을·왜·추천안과 대안")
         parser.add_argument("--detail-file", default="")
         parser.add_argument("--file", action="append", help="그림(png)·html 경로(프로젝트 기준), 여러 번")

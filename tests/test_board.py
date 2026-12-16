@@ -139,22 +139,10 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(self.item(2)["title"], "새 창", "뺀 번호를 다시 쓰지 않음")
 
     def test_done_needs_user_approval(self) -> None:
-        self.ok("add", "화면", "창", "새 창", "--see", "창을 열어 보기")
+        self.ok("add", "화면", "창", "새 창", "--blocked", "그림 기다림")
         self.assertIn("--approved", self.refused("set", "1", "--step", "끝남"))
         self.ok("set", "1", "--step", "끝남", "--approved", "사용자 2026-01-02 좋아")
-        self.assertEqual((self.item()["see"], self.item()["approved"]), ("", "사용자 2026-01-02 좋아"))
-
-    def test_things_to_see_come_first_until_checked_and_asking_again_unchecks(self) -> None:
-        self.ok("add", "화면", "창", "보통 일")
-        self.ok("add", "화면", "상점", "고를 일", "--see", "A와 B 중 고르기")
-        out = self.ok("show")
-        self.assertLess(out.index("고를 일"), out.index("보통 일"))
-        self.assertIn("👀 볼 것: A와 B 중 고르기", out)
-        (self.root / board.CHECKS_FILE).write_text(json.dumps({"2": self.item(2)["asked"]}), encoding="utf-8")
-        self.assertIn("☑ 확인함", self.ok("show"))
-        data = board.read(self.root)
-        data["items"][1]["asked"] = "다시 물음"
-        self.assertFalse(board.is_checked(data["items"][1], board.read_checks(self.root)))
+        self.assertEqual((self.item()["blocked"], self.item()["approved"]), ("", "사용자 2026-01-02 좋아"))
 
     def test_bad_number_or_long_title_changes_nothing(self) -> None:
         self.ok("add", "화면", "창", "새 창")

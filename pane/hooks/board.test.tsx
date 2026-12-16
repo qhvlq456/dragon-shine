@@ -8,7 +8,7 @@ const PANE = {
 } as const
 
 const item = (id: number, area: string, group: string, title: string, step: string, more: object = {}) => ({
-  id, area, group, title, step, owner: '', blocked: '', branch: '', see: '', asked: '', detail: '', files: [], feedback: '', approved: '', ...more,
+  id, area, group, title, step, owner: '', blocked: '', branch: '', detail: '', files: [], feedback: '', approved: '', ...more,
 })
 
 const BOARD = {
@@ -18,7 +18,7 @@ const BOARD = {
   stages: [{ name: '첫 합치기', goal: '보상까지', step: '시험 중' }, { name: '둘째 합치기', goal: '', step: '만드는 중' }],
   items: [
     item(1, '화면', '창', '보통 일', '만드는 중', { detail: '왜 하는지 설명' }),
-    item(2, '화면', '상점', '고를 일', '합쳐짐', { see: 'A와 B 중 고르기', asked: 'T1' }),
+    item(2, '화면', '상점', '상품 줄', '합쳐짐', { blocked: '그림 기다림' }),
     item(3, '전투', '적', '끝난 일', '끝남', { feedback: '첫 합치기' }),
   ],
   dropped: [],
@@ -31,8 +31,7 @@ const FILES: Record<string, string> = {
   '/game/.shine/board.json': JSON.stringify(BOARD),
 }
 
-test('현황판: 볼 것은 접혀 있어도 보이고, 분류를 펴면 나머지가, 누르면 설명이 나온다', async ($, on) => {
-  const files = { ...FILES }
+test('현황판: 분류를 펴면 항목이, 항목을 누르면 설명이 나오고, 누를 것은 펼치기뿐이다', async ($, on) => {
   const at = (path: string) => path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '') // 윈도우에서는 C:\game\…으로 온다
   on('command.register', () => ({ value: { command: 'shine' } }))
   on('tool.register', () => ({ value: { tool: 'open_pane' } }))
@@ -41,7 +40,7 @@ test('현황판: 볼 것은 접혀 있어도 보이고, 분류를 펴면 나머�
   on('session.cwd', () => ({ value: '/game' }))
   on('clock.every', () => ({ value: undefined }))
   on('fs.stat', (_, e) => {
-    const body = files[at(e.path)]
+    const body = FILES[at(e.path)]
     if (body === undefined) {
       return { deny: '없음' }
     }
@@ -49,17 +48,15 @@ test('현황판: 볼 것은 접혀 있어도 보이고, 분류를 펴면 나머�
     return { value: { mtimeMs: body.length, size: body.length, kind: 'file', isLink: false } }
   })
   on('fs.read', (_, e) => {
-    const body = files[at(e.path)]
+    const body = FILES[at(e.path)]
     if (body === undefined) {
       return { deny: '없음' }
     }
 
     return { value: body }
   })
-  on('fs.write', (_, e) => {
-    files[at(e.path)] = e.text
-
-    return { value: undefined }
+  on('fs.write', () => {
+    throw new Error('패널은 파일을 쓰지 않는다')
   })
   await $.session.start({ cwd: '/game', surface: 'desktop', isInteractive: true })
 
@@ -67,18 +64,14 @@ test('현황판: 볼 것은 접혀 있어도 보이고, 분류를 펴면 나머�
   const has = async (text: RegExp) => Boolean(await ui.find({ type: 'Text', text }))
   expect(await has(/끝남 1\/3/)).toBe(true)
   expect(await has(/▶ 첫 합치기 시험 중/)).toBe(true)
-  expect(await has(/상점 › 고를 일/)).toBe(true)
-  expect(await has(/A와 B 중 고르기/)).toBe(true)
   expect(await has(/보통 일/)).toBe(false)
   expect(await has(/옛 항목/)).toBe(false)
 
   await ui.press({ key: 'area-화면' })
   expect(await has(/보통 일/)).toBe(true)
+  expect(await has(/막힘: 그림 기다림/)).toBe(true)
   await ui.press({ key: 'item-1' })
   expect(Boolean(await ui.find({ type: 'Markdown' }))).toBe(true)
-
-  await ui.press({ key: 'check-2' })
-  expect(JSON.parse(files['/game/.shine/board-checks.json'] ?? '{}')).toEqual({ '2': 'T1' })
-  expect(await has(/상점 › 고를 일/)).toBe(false)
+  expect(Boolean(await ui.find({ type: 'Button', text: /봤으면|확인함/ }))).toBe(false)
   await ui.unmount()
 })

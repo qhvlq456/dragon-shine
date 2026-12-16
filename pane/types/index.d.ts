@@ -6,7 +6,7 @@ export type ChildSession = { name: string; title: string; state: string; summary
 export type ChangeEntry = { time: string; text: string }
 export type BoardStep = '할 일' | '만드는 중' | '시험 통과' | '합쳐짐' | '끝남'
 // 개발 현황판 한 항목(소분류). scripts/board.py가 .shine/board.json에 쓴다.
-// see: 사용자가 볼 것 한 줄(없으면 빈 글), asked: 물은 때. files: 펼치면 보일 그림(png)·html 경로.
+// files: 펼치면 보일 그림(png)·html 경로.
 // feedback: 이 항목이 나온 중간 단계 이름(사용자 피드백일 때만).
 export type BoardItem = {
   id: number
@@ -17,8 +17,6 @@ export type BoardItem = {
   owner: string
   blocked: string
   branch: string
-  see: string
-  asked: string
   detail: string
   files: string[]
   feedback: string
@@ -35,8 +33,6 @@ export type Board = {
   items: BoardItem[]
   dropped: DroppedItem[]
 }
-// 사용자가 패널에서 누른 확인 표시: 항목 번호 → 그때의 asked. 다시 물으면 asked가 달라져 표시가 풀린다.
-export type BoardChecks = Record<string, string>
 export type MilestoneStatus = {
   updated: string
   now: string
@@ -54,7 +50,6 @@ export type PlanView = {
   later: string[]
   status: MilestoneStatus | null
   board: Board | null
-  checks: BoardChecks
   problems: string[]
 }
 

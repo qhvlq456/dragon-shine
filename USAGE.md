@@ -50,8 +50,8 @@
 | `now "일" --why "이유"` | 지금 하는 한 가지 | `now "041 Red" --why "045 반영됨"` |
 | `log "변화"` | 최근 변화 한 줄 추가 | `log "인벤토리 목업 확정"` |
 | `board show [대분류 또는 번호] [--owner 대장]` | 개발 현황판 보기 | `board show 화면` |
-| `board add 대 중 "소" [--branch …] [--see "볼 것"] [--detail …] [--file 그림.png] [--feedback]` | 할 일 넣기. `--see`는 사용자가 볼 것, `--feedback`은 중간 단계에서 나온 피드백 | `board add 화면 상점 "묶음 상품 표시" --branch feature/shop` |
-| `board set 번호[,번호] …` | 단계·막힘·볼 것 고치기. 끝남은 `--approved "사용자 말"` 필요 | `board set 12 --blocked "그림 기다림"` |
+| `board add 대 중 "소" [--branch …] [--detail …] [--file 그림.png] [--feedback]` | 할 일 넣기. `--feedback`은 중간 단계에서 나온 피드백 | `board add 화면 상점 "묶음 상품 표시" --branch feature/shop` |
+| `board set 번호[,번호] …` | 단계·막힘 고치기. 끝남은 `--approved "사용자 말"` 필요 | `board set 12 --blocked "그림 기다림"` |
 | `board drop 번호 --reason "이유"` | 빼기(기록이 남음) | `board drop 14 --reason "사용자가 빼기로 함"` |
 | `board sync` | 분기를 보고 단계를 저절로 올림(`crew.py pool submit` 끝에도 돎) | `board sync` |
 | `board stage "이름" --step …` · `board start M2` · `board close [--carry]` | 중간 단계 옮기기, 마일스톤 열기·닫기(자세히: `references/board.md`) | `board start M2` |
@@ -81,7 +81,7 @@
 
 ## 6. 마일스톤 패널
 - **열기:** 채팅 입력창(터미널이 아님)에 `/shine`. 또는 AI에게 "패널 열어줘".
-- **보는 법:** 탭(M1~Mn·나중에 할 일)을 눌러 전환한다. 진행 중 마일스톤은 현황판이 나온다: 대분류를 누르면 중·소분류가 펼쳐지고, 👀가 붙은 줄은 직접 볼 것이다. 항목을 누르면 설명·그림·열기가 나온다. 끝난 마일스톤은 Phase 제목을 눌러 펼친다. 결정 기록과 지난 변화도 눌러서 펼친다.
+- **보는 법:** 탭(M1~Mn·나중에 할 일)을 눌러 전환한다. 진행 중 마일스톤은 현황판이 나온다: 대분류를 누르면 중·소분류가 펼쳐지고, 항목을 누르면 설명·그림·열기가 나온다. 보기만 하는 화면이라 확인하거나 표시할 것은 없다. 끝난 마일스톤은 Phase 제목을 눌러 펼친다. 결정 기록과 지난 변화도 눌러서 펼친다.
 - **읽는 파일:** 로드맵·마일스톤 문서(커밋됨) + 상태 파일·현황판(git 제외). 4초마다 다시 읽는다.
 
 ## 7. 문제 해결
