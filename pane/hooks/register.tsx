@@ -40,7 +40,7 @@ const toggled = atom({ plugin: 'dragon-shine-planning-pane', key: 'toggled' } as
 let lastStamp = ''
 let rootDir = ''
 
-// 항목의 그림·html. 경로는 see·detail 글과 files 칸에서 찾는다(상대 경로는 프로젝트 기준).
+// 항목의 그림·html. 경로는 detail 글과 files 칸에서 찾는다(상대 경로는 프로젝트 기준).
 const FILE_PATTERN = /(?:[A-Za-z]:[\\/])?[\w.\-\\/가-힣]+\.(?:png|jpe?g|gif|html?)(?:#[\w\-]+)?/giu
 // 한 그림(펼친 칸 전체 합도) 상한. Image는 한 화면에 2 MiB까지라 그보다 작게 잡는다.
 const PICTURE_BUDGET = 1_800_000
