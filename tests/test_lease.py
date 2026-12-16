@@ -1,0 +1,313 @@
+"""에디터 자리의 임대·거두기·저절로 풀기. 가짜 저장소와 가짜 시계만 쓰고 유니티는 부르지 않는다."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import threading
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+import test_crew
+from test_crew import crew, git, run
+
+BRANCH = "claude/nice-hellman-1d0883"
+
+
+class LeaseTests(test_crew.WorktreeTests):
+    def setUp(self) -> None:
+        super().setUp()
+        self.clock = datetime(2030, 1, 1, 12, 0)
+        self.said: list[str] = []
+        self.busy = ""
+        self.tests: list[str] = []
+        self.during = lambda: None
+        self.code = 0
+
+        def fake_test(root, slot, *_):
+            self.tests.append(slot)
+            self.during()
+            return self.code
+
+        for name, fake in (("editor_busy", lambda tree: self.busy), ("blank_editor_scene", lambda tree: None), ("test_slot", fake_test),
+                           ("announce", lambda _, text: self.said.append(text)), ("USE_WAIT_SECONDS", 0.2)):
+            patch = mock.patch.object(crew, name, fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch.object(crew.lease, "now", lambda: self.clock)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.setting(editors={"pool": 1}, batch={"generatedIgnore": ["늘바뀜/*"]})
+        self.tree = self.repo / ".claude" / "worktrees" / "pool_a"
+        git(self.repo, "worktree", "add", "-q", "--detach", str(self.tree), "main")
+        self.lock = crew.pool_paths(self.repo, "pool_a")[0]
+
+    def setting(self, **sections) -> None:
+        (self.repo / "shine.config.json").write_text(json.dumps(sections), encoding="utf-8")
+        git(self.repo, "add", "shine.config.json")
+        git(self.repo, "commit", "-qm", "설정")
+
+    def pool(self, action: str, who: str = "a", *args: str) -> tuple[int, str]:
+        return run("pool", action, "--root", str(self.repo), "--who", who, *args)
+
+    def later(self, minutes: float) -> None:
+        self.clock += timedelta(minutes=minutes)
+
+    def line(self, slot: str = "pool_a") -> str:
+        return next(line for line in self.pool("show")[1].splitlines() if line.startswith(f"[풀] {slot}"))
+
+    def holder(self) -> str:
+        return crew.holder(self.repo, "pool_a")
+
+    # ---------- 임대와 거두기 ----------
+    def test_expired_slot_goes_to_the_next_one_who_asks(self) -> None:
+        self.pool("take")
+        self.assertIn("남은 임대 20분", self.line())
+        self.later(19)
+        self.assertEqual(self.pool("take", "b")[0], 1, "임대가 남은 자리는 거두지 않는다")
+        self.later(2)
+        self.assertIn("임대 만료 1분 지남(놀고 있음)", self.line())
+        code, out = self.pool("wait", "b", "--wait-minutes", "0", "--poll-seconds", "0")
+        self.assertEqual((code, self.holder()), (0, "b"), out)
+        self.assertIn("b가 거둠", " ".join(self.said))
+
+    def test_lease_length_comes_from_settings(self) -> None:
+        self.setting(editors={"pool": 1, "leaseMinutes": 7})
+        self.pool("take")
+        self.assertIn("남은 임대 7분", self.line())
+        self.setting(editors={"pool": 1, "leaseMinutes": 0})
+        code, out = self.pool("take", "b")
+        self.assertEqual(code, 2)
+        self.assertIn("leaseMinutes", out)
+
+    def test_changes_are_saved_and_the_old_owner_is_told_where(self) -> None:
+        self.pool("take", "a", "--branch", BRANCH)
+        (self.tree / "a.txt").write_bytes("고침\r\n".encode())
+        (self.tree / "b.txt").unlink()
+        (self.tree / "새 폴더").mkdir()
+        (self.tree / "새 폴더" / "그림.bin").write_bytes(b"\x00\xff\r\n")
+        self.later(21)
+        self.assertEqual(self.pool("take", "b", "--branch", "main")[0], 0)
+        self.assertFalse((self.tree / "새 폴더").exists(), "다음 사람은 깨끗한 자리를 받는다")
+        place = next((self.repo / ".git" / "editor-pool" / "saved").iterdir())
+        self.assertEqual((place / "files" / "a.txt").read_bytes(), "고침\r\n".encode())
+        self.assertEqual((place / "files" / "새 폴더" / "그림.bin").read_bytes(), b"\x00\xff\r\n")
+        self.assertIn("deleted file", (place / "changes.patch").read_text(encoding="utf-8"))
+        self.assertTrue((place / "README.txt").exists())
+        for action, code in (("test", 1), ("free", 0), ("free", 0)):
+            got, out = self.pool(action)
+            self.assertEqual(got, code)
+            self.assertIn("거둠", out)
+            self.assertIn(str(place), out)
+        self.assertEqual((self.tests, self.holder()), ([], "b"), "옛 주인이 새 주인의 자리를 건드리지 않는다")
+        self.pool("free", "b")
+        self.assertIn(str(place), self.pool("take")[1])
+        self.assertNotIn(str(place), self.pool("free")[1], "다시 잡을 때 알렸으면 끝")
+
+    def test_commit_made_in_the_slot_is_kept_on_a_branch(self) -> None:
+        self.pool("take")
+        (self.tree / "c.txt").write_text("c", encoding="utf-8")
+        git(self.tree, "add", ".")
+        git(self.tree, "commit", "-qm", "자리에서 한 커밋")
+        sha = git(self.tree, "rev-parse", "HEAD")
+        self.later(21)
+        self.pool("take", "b", "--branch", "main")
+        self.assertIn("saved/", git(self.repo, "branch", "--contains", sha))
+        self.assertFalse((self.repo / ".git" / "editor-pool" / "saved").exists(), "커밋 안 한 것은 없었다")
+
+    def test_slot_is_not_reclaimed_when_changes_cannot_be_saved(self) -> None:
+        self.pool("take")
+        (self.tree / "새것.txt").write_text("새것", encoding="utf-8")
+        self.later(21)
+        with mock.patch.object(crew.lease.shutil, "copy2", side_effect=OSError("디스크 가득")):
+            self.assertEqual(self.pool("take", "b", "--branch", "main")[0], 1)
+        self.assertEqual(self.holder(), "a")
+        self.assertTrue((self.tree / "새것.txt").exists())
+        self.assertIn("디스크 가득", self.line())
+
+    def test_busy_editor_is_not_reclaimed_and_is_announced_once(self) -> None:
+        self.pool("take")
+        self.busy = "에디터가 플레이 중"
+        for _ in range(3):
+            self.later(21)
+            self.assertEqual(self.pool("take", "b")[0], 1)
+        self.assertEqual(self.holder(), "a")
+        self.assertEqual(len([text for text in self.said if "거두지 않음" in text]), 1, self.said)
+        self.busy = ""
+        self.later(6)
+        self.assertEqual(self.pool("take", "b")[0], 0)
+
+    def test_only_one_of_two_reclaimers_gets_the_slot(self) -> None:
+        self.pool("take")
+        self.later(21)
+        gate, got = threading.Barrier(2), []
+
+        def grab(who: str) -> None:
+            gate.wait()
+            if crew.reclaim(self.repo, "pool_a", who):
+                got.append(("거둠", who))
+            if crew.take_slot(self.repo, "pool_a", who, None) is None:
+                got.append(("잡음", who))
+
+        threads = [threading.Thread(target=grab, args=(who,)) for who in "bc"]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(sorted(what for what, _ in got), ["거둠", "잡음"], got)
+
+    def test_batch_and_main_are_never_reclaimed(self) -> None:
+        self.assertIsNone(crew.take_slot(self.repo, "pool_a", crew.BATCH_WHO, None))
+        self.pool("take", "m", "--slots", "main")
+        self.later(500)
+        self.assertEqual(self.pool("take", "b")[0], 1)
+        self.assertEqual(self.pool("take", "c", "--slots", "main")[0], 1)
+        self.assertEqual((self.holder(), crew.holder(self.repo, "main")), (crew.BATCH_WHO, "m"))
+        self.assertNotIn("만료", self.line())
+
+    def test_submit_reclaims_an_expired_slot(self) -> None:
+        self.setting(batch={"integrate": "main"}, editors={"pool": 1})
+        git(self.repo, "remote", "add", "origin", str(self.repo))
+        self.pool("take")
+        self.later(21)
+        crew.batch.put(self.repo, crew.batch.Submission("b", "main", git(self.repo, "rev-parse", "main")))
+        args = crew.build_parser().parse_args(["pool", "submit", "--root", str(self.repo), "--who", "b"])
+        self.assertEqual(crew.open_batch(self.repo, args, "main"), "pool_a")
+        self.assertEqual(self.holder(), crew.BATCH_WHO)
+
+    def test_lock_from_the_old_tool_starts_its_lease_when_someone_asks(self) -> None:
+        self.lock.parent.mkdir(parents=True, exist_ok=True)
+        self.lock.write_text(f"old {(self.clock - timedelta(minutes=99)).isoformat(timespec='seconds')}", encoding="utf-8")
+        self.assertIn("old 사용 중 (99분째)", self.line())
+        self.assertEqual(self.pool("take", "b")[0], 1, "모르고 잡은 사람에게서 바로 빼앗지 않는다")
+        self.assertIn("남은 임대 20분", self.line())
+        self.later(21)
+        self.assertEqual(self.pool("take", "b")[0], 0)
+        # 옛 도구가 풀고 다시 잡으면 앞사람의 임대 파일이 남아 있다
+        self.lock.write_text(f"old {self.clock.isoformat(timespec='seconds')}", encoding="utf-8")
+        self.assertIsNone(crew.lease.read(self.lock))
+        self.assertEqual(self.pool("free", "old")[0], 0)
+        self.assertEqual(list(self.lock.parent.glob("pool_a.lease")), [])
+
+    # ---------- keep ----------
+    def test_keep_extends_and_shows_why(self) -> None:
+        self.pool("take")
+        self.assertEqual(self.pool("keep", "a", "--minutes", "60")[0], 2, "이유 없이는 못 늘린다")
+        self.assertEqual(self.pool("keep", "a", "--minutes", "0", "--why", "확인")[0], 2)
+        self.assertEqual(self.pool("keep", "b", "--minutes", "60", "--why", "확인")[0], 1, "남의 자리는 못 늘린다")
+        self.assertEqual(self.pool("keep", "a", "--minutes", "60", "--why", "사용자 확인")[0], 0)
+        self.later(50)
+        self.assertIn("남은 임대 10분 · 이유: 사용자 확인", self.line())
+        self.assertEqual(self.pool("take", "b")[0], 1)
+        self.pool("test")
+        self.assertEqual(self.holder(), "a", "이유를 대고 잡아 둔 자리는 시험이 끝나도 풀지 않는다")
+        self.later(21)
+        self.assertEqual(self.pool("take", "b")[0], 0)
+
+    # ---------- 시험 ----------
+    def test_slot_is_freed_after_a_test_pass_or_fail(self) -> None:
+        for code in (0, 1):
+            self.pool("take")
+            self.code = code
+            self.assertEqual(self.pool("test")[0], code)
+            self.assertEqual(self.holder(), "")
+        code, out = self.pool("test")
+        self.assertEqual(code, 1)
+        self.assertIn("pool take", out)
+
+    def test_keep_flag_holds_the_slot_with_a_fresh_lease(self) -> None:
+        self.pool("take")
+        self.later(15)
+        self.assertEqual(self.pool("test", "a", "--keep")[0], 0)
+        self.assertEqual(self.holder(), "a")
+        self.assertIn("남은 임대 20분", self.line())
+
+    def test_lease_never_ends_while_a_test_runs(self) -> None:
+        seen = {}
+
+        def long_test() -> None:
+            self.later(300)
+            seen.update(take=self.pool("take", "b")[0], show=self.line(), free=self.pool("free")[0], holder=self.holder())
+
+        self.during = long_test
+        self.pool("take")
+        self.pool("test", "a", "--keep")
+        self.assertEqual((seen["take"], seen["free"], seen["holder"]), (1, 1, "a"))
+        self.assertIn("도구가 일하는 중", seen["show"])
+        self.assertIn("남은 임대 20분", self.line(), "끝난 때부터 다시 잰다")
+
+    def test_generated_files_keep_the_slot_on_a_short_lease(self) -> None:
+        self.pool("take", "a", "--branch", "main")
+        self.during = lambda: (self.tree / "새것.meta").write_text("guid", encoding="utf-8")
+        code, out = self.pool("test")
+        self.assertEqual((code, self.holder()), (0, "a"))
+        self.assertIn("새것.meta", out)
+        self.assertIn("pool free", out)
+        self.assertIn("남은 임대 5분", self.line())
+        self.later(6)
+        self.assertEqual(self.pool("take", "b", "--branch", "main")[0], 0)
+        self.assertEqual(len(list((self.repo / ".git" / "editor-pool" / "saved").glob("*/files/새것.meta"))), 1)
+
+    def test_files_the_editor_always_touches_do_not_hold_the_slot(self) -> None:
+        self.pool("take", "a", "--branch", "main")
+
+        def touch() -> None:
+            (self.tree / "늘바뀜").mkdir()
+            (self.tree / "늘바뀜" / "글꼴.asset").write_text("x", encoding="utf-8")
+
+        self.during = touch
+        self.pool("test")
+        self.assertEqual(self.holder(), "")
+
+    def test_timed_out_test_still_running_in_the_editor_keeps_the_slot(self) -> None:
+        self.pool("take")
+        self.code, self.busy = 1, "에디터가 시험 중"
+        self.assertIn("에디터가 시험 중", self.pool("test")[1])
+        self.assertEqual(self.holder(), "a")
+
+    def test_main_returns_to_its_branch_after_a_test(self) -> None:
+        self.pool("take", "m", "--slots", "main", "--branch", BRANCH)
+        self.assertEqual(self.pool("test", "m")[0], 0)
+        self.assertEqual(git(self.repo, "rev-parse", "--abbrev-ref", "HEAD"), "main")
+        self.assertEqual(crew.holder(self.repo, "main"), "")
+
+    # ---------- show ----------
+    def test_show_shouts_when_a_slot_idles_while_someone_waits(self) -> None:
+        self.assertNotIn("자리가 놀고 있음", self.pool("show")[1], "기다리는 쪽이 없으면 조용히")
+        self.pool("take")
+        self.pool("take", "b")
+        self.assertNotIn("자리가 놀고 있음", self.pool("show")[1])
+        self.later(21)
+        crew.join_queue(self.repo, "b")
+        self.assertIn("[자리가 놀고 있음] pool_a(a의 임대 만료) ← 기다림: b", self.pool("show")[1])
+        self.pool("free")
+        crew.leave_queue(self.repo, "b")
+        crew.batch.put(self.repo, crew.batch.Submission("c", "main", "0" * 40))
+        self.assertIn("[자리가 놀고 있음] pool_a(비어 있음) ← 기다림: c", self.pool("show")[1])
+
+
+class EditorBusyTests(unittest.TestCase):
+    TREE = Path("가짜") / "pool_a"
+
+    def ask(self, editor: str, tests: str = "", opened: bool = True) -> str:
+        def fake(command, **_):
+            out = f"1\tready\t{self.TREE}\tx\n" if command[1:] == ["status"] and opened else editor if "editor" in command else tests if "test" in command else ""
+            return subprocess.CompletedProcess(command, 0, out, "")
+
+        with mock.patch.object(crew.shutil, "which", lambda _: "unity"), mock.patch.object(crew.subprocess, "run", fake):
+            return crew.editor_busy(self.TREE)
+
+    def test_only_a_resting_or_closed_editor_is_free(self) -> None:
+        rest = '{"playMode": "stopped", "compiling": false}'
+        self.assertEqual(self.ask(rest, "status: no_tests"), "")
+        self.assertEqual(self.ask("", opened=False), "")
+        self.assertIn("시험", self.ask(rest, "status: running"))
+        self.assertIn("플레이", self.ask('{"playMode": "paused"}'))
+        self.assertIn("컴파일", self.ask('{"playMode": "stopped", "compiling": true}'))
+        self.assertIn("답하지 않음", self.ask(""))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -11,7 +11,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 LOCK_WAIT_SECONDS = 30
 RETRY_SECONDS = 0.05
@@ -58,12 +58,20 @@ def write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_suffix(".part")
     part.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    when_readable(lambda: os.replace(part, path))
+
+
+def remove(path: Path) -> None:
+    when_readable(lambda: path.unlink(missing_ok=True))
+
+
+def when_readable(change: Callable[[], None]) -> None:
+    """윈도우: 다른 프로그램이 읽는 순간에는 바꾸거나 지우지 못하므로 잠깐 뒤 다시 한다."""
     deadline = time.monotonic() + LOCK_WAIT_SECONDS
     while True:
         try:
-            os.replace(part, path)
-            return
-        except PermissionError:  # 윈도우: 패널이 읽는 순간에는 바꾸지 못한다
+            return change()
+        except PermissionError:
             if time.monotonic() > deadline:
                 raise
             time.sleep(RETRY_SECONDS)
