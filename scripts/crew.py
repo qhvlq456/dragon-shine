@@ -735,7 +735,9 @@ def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str) -> str |
     say(f"[묶음] 유니티 없는 시험 먼저: {command}")
     sys.stdout.flush()
     with pool_log.Timer(root, "", who)("유니티 없는 시험"):
-        done = subprocess.run(shlex.split(command), cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        # 빌드 프로세스가 끝난 뒤에도 남아 다음 시험의 CPU·메모리를 먹지 않게 한다
+        env = {**os.environ, "MSBUILDDISABLENODEREUSE": "1"}
+        done = subprocess.run(shlex.split(command), cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
     if done.returncode != 0:
         return "유니티 없는 시험 실패:\n" + (done.stdout + done.stderr).strip()[-3000:]
     batch.remember_passed(root, key, 0)
