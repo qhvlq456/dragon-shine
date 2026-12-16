@@ -1,8 +1,9 @@
 """묶음 검증: 올라온 분기들을 최신 통합 분기 위에 합쳐 에디터 한 번으로 시험한다(crew.py pool submit).
 
-올린 세션 가운데 하나가 진행자(Leader)가 되어 자리를 기다렸다가, 잡히는 순간까지 올라온 것을 한 묶음으로 돌린다.
+결과를 기다리는 세션 가운데 하나가 빈 자리를 잡아, 그때까지 올라온 것을 한 묶음으로 돌린다.
+빈 자리가 또 있으면 그다음 올라온 것은 다른 세션이 그 자리에서 동시에 돌린다(자리마다 묶음 하나).
 합침 → 새로 고침·컴파일 → 굽기(필요할 때) → 전체 EditMode → 실패한 분기만 빼고 실패했던 시험만 다시.
-결과 커밋은 refs/heads/batch/<시각>에 남는다. push는 하지 않는다.
+결과 커밋은 refs/heads/batch/<시각>-<자리>에 남는다. push는 하지 않는다.
 """
 
 from __future__ import annotations
@@ -14,17 +15,16 @@ import json
 import os
 import re
 import subprocess
-import threading
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Callable, Iterator, Protocol
 
 import heavy
+import shine_files
 
-LEADER_STALE_SECONDS = 90
-BEAT_SECONDS = 10
+HOLD_POLL_SECONDS = 0.05
 KEEP_REFS = 10
 KEEP_PASSED = 200
 CLEAN_KEEP = ("Library", "Temp", "Logs", "UserSettings")
@@ -116,26 +116,43 @@ def put(root: Path, sub: Submission) -> None:
     write_json(batch_dir(root, "inbox", file_of(sub.who)), asdict(sub))
 
 
-def collect(root: Path) -> list[Submission]:
-    """올라온 것을 모두 가져와 '도는 중'으로 옮긴다."""
+def running(root: Path) -> dict[str, list[str]]:
+    """자리마다 거기서 도는 세션 이름."""
+    found: dict[str, list[str]] = {}
+    for path in sorted(batch_dir(root, "running").glob("*/*.json")):
+        found.setdefault(path.parent.name, []).append(path.stem)
+    return found
+
+
+def ready(root: Path) -> list[Path]:
+    """지금 돌릴 수 있는 것(올라온 차례). 같은 이름의 앞선 것이 아직 돌면 그 결과와 섞이므로 끝날 때까지 남겨 둔다."""
+    busy = {name for names in running(root).values() for name in names}
+    return sorted((p for p in batch_dir(root, "inbox").glob("*.json") if p.stem not in busy), key=lambda p: p.stat().st_mtime)
+
+
+def collect(root: Path, slot: str) -> list[Submission]:
+    """돌릴 수 있는 것을 모두 가져와 그 자리에서 '도는 중'으로 옮긴다. 진행자 잠금을 쥐고 부른다."""
     subs = []
-    running = batch_dir(root, "running")
-    running.mkdir(parents=True, exist_ok=True)
-    for path in sorted(batch_dir(root, "inbox").glob("*.json"), key=lambda p: p.stat().st_mtime):
-        os.replace(path, running / path.name)
-        subs.append(Submission(**json.loads((running / path.name).read_text(encoding="utf-8"))))
+    folder = batch_dir(root, "running", slot)
+    folder.mkdir(parents=True, exist_ok=True)
+    for path in ready(root):
+        os.replace(path, folder / path.name)
+        subs.append(Submission(**json.loads((folder / path.name).read_text(encoding="utf-8"))))
     return subs
 
 
 def recover(root: Path) -> None:
-    """진행자가 도중에 멈춘 묶음을 다시 올린 것으로 되돌린다(그사이 새로 올린 것이 우선)."""
-    for path in batch_dir(root, "running").glob("*.json"):
-        back = batch_dir(root, "inbox", path.name)
-        back.parent.mkdir(parents=True, exist_ok=True)
-        if back.exists():
-            path.unlink()
-        else:
-            os.replace(path, back)
+    """돌리던 프로그램이 죽은 묶음을 다시 올린 것으로 되돌린다(그사이 새로 올린 것이 우선). 진행자 잠금을 쥐고 부른다."""
+    for slot in running(root):
+        if alive(root, slot):
+            continue
+        for path in batch_dir(root, "running", slot).glob("*.json"):
+            back = batch_dir(root, "inbox", path.name)
+            back.parent.mkdir(parents=True, exist_ok=True)
+            if back.exists():
+                path.unlink()
+            else:
+                os.replace(path, back)
 
 
 def passed_commits(root: Path) -> list[str]:
@@ -144,12 +161,14 @@ def passed_commits(root: Path) -> list[str]:
     return json.loads(path.read_text(encoding="utf-8"))["commits"] if path.exists() else []
 
 
-def finish(root: Path, sub: Submission, outcome: Outcome) -> None:
+def finish(root: Path, slot: str, sub: Submission, outcome: Outcome) -> None:
     if outcome.status == "통과":
-        commits = [sha for sha in passed_commits(root) if sha != sub.sha] + [sub.sha]
-        write_json(batch_dir(root, "passed-commits.json"), {"commits": commits[-KEEP_PASSED:]})
+        path = batch_dir(root, "passed-commits.json")
+        with shine_files.locked(path):
+            commits = [sha for sha in passed_commits(root) if sha != sub.sha] + [sub.sha]
+            shine_files.write_json(path, {"commits": commits[-KEEP_PASSED:]})
     write_json(batch_dir(root, "done", file_of(sub.who)), {"sha": sub.sha, **asdict(outcome)})
-    batch_dir(root, "running", file_of(sub.who)).unlink(missing_ok=True)
+    batch_dir(root, "running", slot, file_of(sub.who)).unlink(missing_ok=True)
 
 
 def take_result(root: Path, who: str, sha: str) -> Outcome | None:
@@ -164,40 +183,33 @@ def take_result(root: Path, who: str, sha: str) -> Outcome | None:
     return Outcome(**data)
 
 
-class Leader:
-    """묶음을 돌리는 한 명. 잠금 파일 시각을 계속 새로 쓰고, 멈추면 다른 세션이 넘겨받는다."""
+@contextlib.contextmanager
+def hold(path: Path, wait: float = 0) -> Iterator[bool]:
+    """path를 혼자 쥔다(wait초까지 기다림). 쥐었는지 돌려준다. 프로그램이 죽으면 운영체제가 푼다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = os.open(path, os.O_CREAT | os.O_RDWR)
+    try:
+        deadline = time.monotonic() + wait
+        while not (mine := shine_files.try_lock(handle)) and time.monotonic() < deadline:
+            time.sleep(HOLD_POLL_SECONDS)
+        yield mine
+    finally:
+        os.close(handle)
 
-    def __init__(self, root: Path) -> None:
-        self.path = batch_dir(root, "leader.lock")
-        self._stop = threading.Event()
 
-    def acquire(self) -> bool:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            if time.time() - self.path.stat().st_mtime > LEADER_STALE_SECONDS:
-                self.path.unlink(missing_ok=True)
-        except FileNotFoundError:
-            pass
-        try:
-            os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-        except FileExistsError:
-            return False
-        threading.Thread(target=self._beat, daemon=True).start()
-        return True
+def leader_lock(root: Path) -> Path:
+    """자리를 잡고 올라온 것을 가져가는 동안만 쥔다. 시험이 도는 동안은 run_lock."""
+    return batch_dir(root, "leader.lock")
 
-    def _beat(self) -> None:
-        while not self._stop.wait(BEAT_SECONDS):
-            try:
-                os.utime(self.path)
-            except OSError:
-                return
 
-    def stop_beating(self) -> None:
-        self._stop.set()
+def run_lock(root: Path, slot: str) -> Path:
+    return batch_dir(root, "running", f"{slot}.lock")
 
-    def release(self) -> None:
-        self.stop_beating()
-        self.path.unlink(missing_ok=True)
+
+def alive(root: Path, slot: str) -> bool:
+    """그 자리의 묶음을 돌리는 프로그램이 살아 있는가."""
+    with hold(run_lock(root, slot)) as free:
+        return not free
 
 
 # ---------- 같은 내용은 다시 돌리지 않기 ----------
@@ -220,9 +232,10 @@ def read_passed(root: Path) -> dict:
 
 
 def remember_passed(root: Path, key: str, total: int) -> None:
-    passed = read_passed(root)
-    passed[key] = {"at": datetime.now().isoformat(timespec="minutes"), "total": total}
-    write_json(passed_path(root), dict(list(passed.items())[-KEEP_PASSED:]))
+    with shine_files.locked(passed_path(root)):
+        passed = read_passed(root)
+        passed[key] = {"at": datetime.now().isoformat(timespec="minutes"), "total": total}
+        shine_files.write_json(passed_path(root), dict(list(passed.items())[-KEEP_PASSED:]))
 
 
 # ---------- 누구 것인지 ----------
@@ -411,7 +424,7 @@ class Batch:
     def accept(self, subs: list[Submission], total: int) -> None:
         if not subs:
             return
-        ref = f"batch/{datetime.now():%m%d-%H%M%S}"
+        ref = f"batch/{datetime.now():%m%d-%H%M%S}-{self.tree.name}"
         must(self.tree, "branch", "-f", ref, "HEAD")
         old = must(self.root, "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads/batch/").splitlines()
         for name in old[KEEP_REFS:]:
