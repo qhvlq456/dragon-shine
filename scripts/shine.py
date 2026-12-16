@@ -8,9 +8,8 @@ Claude Code는 패널(pane/)이 같은 문서를 그리지만, 패널이 없는 
   python shine.py show [M2|later]        로드맵·진행률·Phase·이유·최근 변화·세션 보기
   python shine.py check                  문서 규칙 검사(위반 시 종료 코드 1)
   python shine.py now "할 일" --why "이유"   지금 할 일 갱신
-  python shine.py log "변화 한 줄"          최근 변화 맨 위에 추가(최대 10개)
-  python shine.py need add "한 줄 요약" --how "확인 방법" [--detail "긴 설명" | --detail-file 설명.md] [--file 그림.png ...]
-  python shine.py need check N | uncheck N | remove N | clear [--checked]
+  python shine.py log "변화 한 줄"          최근 변화 맨 위에 추가(최대 200개)
+  python shine.py board add|set|drop|show|sync|stage|start|close   진행 중 마일스톤의 할 일(references/board.md)
   python shine.py session NAME --title T --state S --summary U | session NAME --remove
   python shine.py init                   설정·로드맵·M1 문서 뼈대 만들기(새 프로젝트)
 표준 라이브러리만 쓴다. 출력은 UTF-8.
@@ -19,12 +18,18 @@ Claude Code는 패널(pane/)이 같은 문서를 그리지만, 패널이 없는 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
 import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Iterator
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import board  # noqa: E402
+from shine_files import locked, shared_root, write_json  # noqa: E402
 
 CONFIG_CANDIDATES = ("shine.config.json", "docs/shine.config.json", "Docs/shine.config.json")
 DEFAULT_CONFIG = {
@@ -42,7 +47,6 @@ STATE_MARKS = ("✅", "🟡", "⬜")
 SHOW_CHANGES = 10  # show 명령이 글로 보여 주는 최근 변화 수
 MAX_CHANGES = 200  # 패널은 처음 5개만 보이고 '지난 기록 전체 보기'로 펼친다
 BAR_CELLS = 26
-NEED_TITLE_MAX = 50  # 확인 항목 요약 길이 상한. 긴 설명은 --detail(패널에서 접힘)
 LATER_HEADING = "나중에 할 일"
 WHY_SPLIT = re.compile(r"\s+—\s*왜:\s*")
 ITEM_LINE = re.compile(r"^\s*-\s+(\S+)\s+(.+)$")
@@ -145,8 +149,9 @@ class Plan:
     later: list[str]
     problems: list[str]
 
-    def path(self, key: str) -> Path:
-        return self.root / self.config[key]
+    @property
+    def status_path(self) -> Path:
+        return shared_root(self.root) / self.config["status"]
 
     def active(self) -> Milestone | None:
         for m in self.milestones:
@@ -175,17 +180,20 @@ def load_plan(root: Path) -> Plan:
 
 
 def load_status(plan: Plan) -> dict:
-    path = plan.path("status")
+    path = plan.status_path
     if not path.is_file():
-        return {"updated": "", "now": "", "nowWhy": "", "changes": [], "needsYou": [], "sessions": []}
+        return {"updated": "", "now": "", "nowWhy": "", "changes": [], "sessions": []}
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def save_status(plan: Plan, status: dict) -> None:
-    status["updated"] = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
-    path = plan.path("status")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(status, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+@contextlib.contextmanager
+def editing_status(plan: Plan) -> Iterator[dict]:
+    """상태 파일을 잠그고 읽어서 고친 뒤 쓴다(여러 세션과 crew.py가 함께 쓴다)."""
+    with locked(plan.status_path):
+        status = load_status(plan)
+        yield status
+        status["updated"] = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+        write_json(plan.status_path, status)
 
 
 # ---------- 검사 ----------
@@ -197,11 +205,14 @@ def check(plan: Plan) -> list[str]:
     active_count = sum(1 for m in plan.milestones if "진행" in m.status)
     if active_count > 1:
         errors.append(f"진행 중인 마일스톤이 {active_count}개입니다. 하나만 둡니다.")
+    opened = board.read(shared_root(plan.root))
     for m in plan.milestones:
         if not m.doc:
             continue
         if not m.concept:
             errors.append(f"{m.doc}: '**한 줄 개념**:' 줄이 없습니다.")
+        if opened and opened["milestone"] == m.id:
+            continue  # 할 일의 원본은 현황판. 문서의 항목은 읽지 않는다
         if not m.phases:
             errors.append(f"{m.doc}: '## Phase k — 제목' 단계가 없습니다.")
         for phase in m.phases:
@@ -212,10 +223,10 @@ def check(plan: Plan) -> list[str]:
                     errors.append(f"{m.doc}:{item.line}: 상태 표기는 ✅·🟡·⬜만 씁니다('{item.state}').")
                 elif item.state != "✅" and not item.why:
                     errors.append(f"{m.doc}:{item.line}: {item.state} 항목에 '— 왜:' 이유가 없습니다.")
-    status_path = plan.path("status")
+    status_path = plan.status_path
     if status_path.is_file():
         try:
-            errors += [f"{plan.config['status']}: {p}" for p in need_problems(json.loads(status_path.read_text(encoding="utf-8")))]
+            json.loads(status_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as error:
             errors.append(f"{plan.config['status']} 형식 오류: {error}")
     return errors
@@ -253,21 +264,6 @@ def show(plan: Plan, selected: str) -> None:
         print(f"\n[지금 할 일] {status['now']}")
         if status.get("nowWhy"):
             print(f"  왜: {status['nowWhy']}")
-    for problem in need_problems(status):
-        print(f"[문제] {problem}")
-    needs = [] if need_problems(status) else sorted(status.get("needsYou", []), key=lambda n: n["id"])
-    waiting = [s["title"] for s in status.get("sessions", []) if re.search("needs|대기|input", s.get("state", ""), re.I)]
-    if needs or waiting:
-        left = sum(1 for n in needs if not n["checked"])
-        print(f"\n[확인이 필요해요] 남음 {left} · 확인함 {len(needs) - left}")
-        for n in needs:
-            print(f"  {'☑' if n['checked'] else '☐'} #{n['id']} {n['title']}  ({n['added']})")
-            if n["how"]:
-                print(f"       확인: {n['how']}")
-            for path in n.get("files", []):
-                print(f"       파일: {path}")
-        for title in waiting:
-            print(f"  ⚠️ {title}: 세션에서 답을 기다립니다")
     print()
     if target.lower() == "later":
         print(f"[나중에 할 일 {len(plan.later)}]")
@@ -285,7 +281,8 @@ def show(plan: Plan, selected: str) -> None:
     sessions = status.get("sessions", [])
     print("\n[자식 세션]" + ("" if sessions else " 없음"))
     for s in sessions:
-        print(f"  {s.get('name', '')} — {s.get('title', '')} ({s.get('state', '')})")
+        waiting = " ⚠️ 답을 기다립니다" if re.search("needs|대기|input", s.get("state", ""), re.I) else ""
+        print(f"  {s.get('name', '')} — {s.get('title', '')} ({s.get('state', '')}){waiting}")
         if s.get("summary"):
             print(f"     {s['summary']}")
 
@@ -298,6 +295,11 @@ def show_milestone(plan: Plan, target: str) -> None:
     print(f"[{milestone.id} · {milestone.status}] {milestone.theme}")
     if milestone.concept:
         print(f"  한 줄 개념: {milestone.concept}")
+    opened = board.read(shared_root(plan.root))
+    if opened and opened["milestone"] == milestone.id:
+        print()
+        board.show(shared_root(plan.root), opened)
+        return
     if not milestone.doc:
         print("  아직 계획 문서가 없습니다.")
         return
@@ -325,96 +327,28 @@ def show_milestone(plan: Plan, target: str) -> None:
 # ---------- 상태 파일 고치기 ----------
 
 def cmd_now(plan: Plan, text: str, why: str) -> None:
-    status = load_status(plan)
-    status["now"] = text
-    status["nowWhy"] = why
-    save_status(plan, status)
+    with editing_status(plan) as status:
+        status.update(now=text, nowWhy=why)
 
 
 def cmd_log(plan: Plan, text: str) -> None:
-    status = load_status(plan)
     entry = {"time": dt.datetime.now().strftime("%H:%M"), "text": text}
-    status["changes"] = [entry, *status.get("changes", [])][:MAX_CHANGES]
-    save_status(plan, status)
-
-
-def need_problems(status: dict) -> list[str]:
-    """needsYou 항목 형식 검사. 항목 = {id, added, title, how, detail, files, checked}."""
-    problems = []
-    for index, need in enumerate(status.get("needsYou", [])):
-        if not isinstance(need, dict) or not isinstance(need.get("id"), int) or not need.get("title"):
-            problems.append(f"needsYou[{index}]: {{id, added, title, how, detail, files, checked}} 형식이 아닙니다(shine.py need add로 다시 넣기).")
-    return problems
-
-
-def cmd_need(plan: Plan, args: argparse.Namespace) -> int:
-    status = load_status(plan)
-    problems = need_problems(status)
-    if problems and not (args.action == "clear" and not args.checked):
-        for problem in problems:
-            print(f"✗ {problem}")
-        return 1
-    needs = status.get("needsYou", [])
-    if args.action == "add":
-        title = (args.text or "").strip()
-        if not title or len(title) > NEED_TITLE_MAX:
-            print(f"✗ 요약은 1~{NEED_TITLE_MAX}자로 씁니다(지금 {len(title)}자). 긴 설명은 --detail에.")
-            return 1
-        if any(n["title"] == title for n in needs):
-            print(f"이미 있음: {title}")
-            return 0
-        detail = args.detail.strip()
-        if args.detail_file:
-            detail_path = Path(args.detail_file)
-            if not detail_path.is_absolute():
-                detail_path = Path.cwd() / detail_path
-            if not detail_path.is_file():
-                print(f"✗ --detail-file 없음: {args.detail_file}")
-                return 1
-            detail = "\n\n".join(part for part in (detail, detail_path.read_text(encoding="utf-8").strip()) if part)
-        number = max((n["id"] for n in needs), default=0) + 1
-        needs.append({
-            "id": number,
-            "added": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
-            "title": title,
-            "how": args.how.strip(),
-            "detail": detail,
-            "files": [f.strip() for f in args.file if f.strip()],
-            "checked": False,
-        })
-        print(f"#{number} 추가: {title}")
-    elif args.action == "clear":
-        needs = [n for n in needs if not n["checked"]] if args.checked else []
-    else:
-        ids = {int(part) for part in (args.text or "").replace(",", " ").split()}
-        missing = ids - {n["id"] for n in needs}
-        if not ids or missing:
-            print(f"✗ 번호가 없습니다: {sorted(missing) or '(빈 값)'}")
-            return 1
-        if args.action == "remove":
-            needs = [n for n in needs if n["id"] not in ids]
-        else:
-            for n in needs:
-                if n["id"] in ids:
-                    n["checked"] = args.action == "check"
-    status["needsYou"] = sorted(needs, key=lambda n: n["id"])
-    save_status(plan, status)
-    return 0
+    with editing_status(plan) as status:
+        status["changes"] = [entry, *status.get("changes", [])][:MAX_CHANGES]
 
 
 def cmd_session(plan: Plan, args: argparse.Namespace) -> None:
-    status = load_status(plan)
-    sessions = [s for s in status.get("sessions", []) if s.get("name") != args.name]
-    if not args.remove:
-        previous = next((s for s in status.get("sessions", []) if s.get("name") == args.name), {})
-        sessions.append({
-            "name": args.name,
-            "title": args.title or previous.get("title", ""),
-            "state": args.state or previous.get("state", ""),
-            "summary": args.summary or previous.get("summary", ""),
-        })
-    status["sessions"] = sessions
-    save_status(plan, status)
+    with editing_status(plan) as status:
+        before = status.get("sessions", [])
+        previous = next((s for s in before if s.get("name") == args.name), {})
+        status["sessions"] = [s for s in before if s.get("name") != args.name]
+        if not args.remove:
+            status["sessions"].append({
+                "name": args.name,
+                "title": args.title or previous.get("title", ""),
+                "state": args.state or previous.get("state", ""),
+                "summary": args.summary or previous.get("summary", ""),
+            })
 
 
 def cmd_init(root: Path, project: str) -> None:
@@ -457,14 +391,7 @@ def main(argv: list[str]) -> int:
     p_now.add_argument("--why", default="")
     p_log = sub.add_parser("log")
     p_log.add_argument("text")
-    p_need = sub.add_parser("need")
-    p_need.add_argument("action", choices=["add", "check", "uncheck", "remove", "clear"])
-    p_need.add_argument("text", nargs="?", default="", help="add: 한 줄 요약 / check·uncheck·remove: 번호(여러 개는 '1 3')")
-    p_need.add_argument("--how", default="", help="사용자가 직접 확인하는 방법(파일·화면·명령)")
-    p_need.add_argument("--detail", default="", help="긴 설명·추천안·대안(패널 '자세히'에 마크다운으로 전부 보임)")
-    p_need.add_argument("--detail-file", default="", help="긴 설명을 파일(마크다운)에서 읽음. --detail 뒤에 붙음")
-    p_need.add_argument("--file", action="append", default=[], help="자세히에서 보일 그림(png)·html 경로(프로젝트 기준). 여러 번 쓸 수 있음")
-    p_need.add_argument("--checked", action="store_true", help="clear: 체크한 항목만 지움")
+    board.add_parser(sub)
     p_session = sub.add_parser("session")
     p_session.add_argument("name")
     p_session.add_argument("--title", default="")
@@ -493,8 +420,8 @@ def main(argv: list[str]) -> int:
         cmd_now(plan, args.text, args.why)
     elif args.command == "log":
         cmd_log(plan, args.text)
-    elif args.command == "need":
-        return cmd_need(plan, args)
+    elif args.command == "board":
+        return board.run(args, root, CONFIG_CANDIDATES, plan.config, {m.id: m.doc for m in plan.milestones})
     elif args.command == "session":
         cmd_session(plan, args)
     return 0

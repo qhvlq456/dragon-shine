@@ -251,12 +251,18 @@ def leave_queue(root: Path, who: str) -> None:
     write_queue(root, [(w, t) for w, t in read_queue(root) if w != who])
 
 
-def announce(root: Path, text: str) -> None:
-    """다른 세션이 보도록 패널 기록에 남긴다(shine 설정이 있는 프로젝트만)."""
+def run_shine(root: Path, *args: str) -> str:
+    """shine 설정이 있는 프로젝트에서만 shine.py를 부르고 나온 글을 돌려준다."""
     if not any((root / where / "shine.config.json").exists() for where in (".", "docs", "Docs")):
-        return
+        return ""
     shine = Path(__file__).resolve().parent / "shine.py"
-    subprocess.run([sys.executable, str(shine), "--root", str(root), "log", text], capture_output=True)
+    done = subprocess.run([sys.executable, str(shine), "--root", str(root), *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return (done.stdout + done.stderr).strip()
+
+
+def announce(root: Path, text: str) -> None:
+    """다른 세션이 보도록 패널 기록에 남긴다."""
+    run_shine(root, "log", text)
 
 
 def tracked_changes(tree: Path) -> int:
@@ -795,6 +801,7 @@ def cmd_submit(root: Path, args: argparse.Namespace) -> int:
         say(f"[대기] {args.wait_minutes:.0f}분 안에 끝나지 않음. 올려 둔 것은 그대로이니 같은 명령을 다시 부를 것")
         return 2
     say(batch.describe(done))
+    say(run_shine(root, "board", "sync"))
     return 0 if done.status == "통과" else 1
 
 

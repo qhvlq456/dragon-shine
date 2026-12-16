@@ -12,13 +12,14 @@ description: 유니티 게임 계획·진행 관리 모드(어느 AI든). 마일
 ## 구성
 | 파일 | 언제 읽나 |
 |---|---|
-| `scripts/shine.py` | `show`·`check`·`now`·`log`·`need`·`session`·`init`. 표준 라이브러리만 |
+| `scripts/shine.py` | `show`·`check`·`now`·`log`·`session`·`board`·`init`. 표준 라이브러리만 |
 | `scripts/doctor.py`, `SETUP.md` | 세션 첫 시작, 환경 점검 |
 | `scripts/crew.py` | 세션 운영(이름 검사·에디터 차례·워크트리) |
 | `scripts/effect.py` | 일하는 방식을 바꾼 효과 재기(자리 시간·토큰·합쳐진 커밋) |
 | `references/auto-run.md` | 우리 스킬 공통: 알아서 진행, 추천·제안 고르기 |
 | `references/milestone-close.md` | 마일스톤이 main에 들어간 직후 정리 체크리스트(git·세션·찌꺼기·로그·기억·환경 측정) |
 | `references/flows.md` | 아래 흐름 이름에 해당할 때 |
+| `references/board.md` | 진행 중 마일스톤의 할 일을 넣고·고치고·뺄 때, 중간 단계, 마일스톤 열고 닫기 |
 | `references/build-management.md` | 항목 상태를 바꾸기 전, 계획 변경·범위 이탈 |
 | `references/command-center.md` | 자식 세션을 만들고 닫고 비울 때, 일을 나눌 때(5·6장) |
 | `references/skill-planning.md`, `skill-anatomy.md`, `skill-decisions.md`, `ai-dev-method.md` | 스킬 추가·정리·고치기 |
@@ -42,7 +43,8 @@ description: 유니티 게임 계획·진행 관리 모드(어느 AI든). 마일
 - "이건 나중에" / 계획 변경 → `references/build-management.md` "계획 변경"
 - 스킬 자체를 고칠 때 → `references/flows.md` "스킬 자체를 고칠 때"
 
-## 상태 규칙 (자세히는 build-management.md)
+## 상태 규칙 (자세히는 board.md, build-management.md)
+- 진행 중 마일스톤의 할 일은 **개발 현황판**(`shine.py board`)이 원본이다. 단계는 `board sync`가 올리고 끝남은 사용자 승인으로만. 아래 표기는 현황판을 열지 않은 마일스톤 문서의 것이다.
 - 표기는 `⬜`·`🟡`·`✅` 셋만. 만든 순간 🟡, 테스트 증거를 확인한 순간 ✅.
 - 남은 항목(⬜·🟡)에는 반드시 `— 왜:`. AI가 판정 못 하는 것(손맛·그림·기기·결제)은 ✅로 올리지 않는다.
 - 말없이 미루지 않는다. 진행 중 마일스톤은 항상 하나.

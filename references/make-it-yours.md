@@ -16,6 +16,7 @@
 | `roadmap` | 로드맵 문서 | docs/ROADMAP.md |
 | `milestonesDir` | 마일스톤 문서 폴더 | docs/milestones |
 | `status` | 지금 할 일·변화·세션(git 제외) | .shine/status.json |
+| `board` | 개발 현황판: 대장 표 문서(`leads`), 중간 단계 표 제목(`stages`), 대장 없는 대분류(`extraAreas`). `board.md` 5장 | (없음 — 아무 대분류나 받음) |
 | `handoff` | 세션 인계 문서 | HANDOFF.md |
 | `rules` | 프로젝트 규칙 문서(있으면 먼저 읽음) | (없음) |
 | `implementSkill` | 구현을 맡기는 스킬 | dragon-shine-sdd-tdd |
@@ -26,6 +27,7 @@
 - 로드맵 표 한 줄: `| M1 | ▶ 진행 중 | 주제 | \`docs/milestones/M1-x.md\` |`
 - 로드맵 `## 나중에 할 일` 아래 `- 항목`
 - 마일스톤: `- **한 줄 개념**: …`, `## Phase k — 제목`, `완료 조건: …`, `- ⬜ 항목 — 왜: 이유`
+- 대장 표·중간 단계 표(현황판을 쓸 때): `board.md` 4·5장
 그 밖의 문장은 자유롭게 써도 된다.
 
 ## 4. 바꾸지 말 것

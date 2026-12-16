@@ -279,6 +279,7 @@ class PoolTests(WorktreeTests):
         git(self.repo, "remote", "add", "origin", root)
         git(self.repo, "fetch", "-q", "origin")
         runs: list[object] = []
+        called: list[tuple[str, ...]] = []
 
         class Editor:
             def __init__(self, unity, where, slot):
@@ -295,11 +296,13 @@ class PoolTests(WorktreeTests):
         here = os.getcwd()
         os.chdir(self.repo)
         try:
-            with mock.patch.object(crew, "UnityEditor", Editor):
+            with mock.patch.object(crew, "UnityEditor", Editor), mock.patch.object(crew, "run_shine", lambda _, *args: called.append(args) or ""):
                 run("pool", "submit", "--root", root, "--who", "b", "--branch", "main", "--no-wait")
                 code, out = run("pool", "submit", "--root", root, "--who", "a", "--branch", "main", "--wait-minutes", "1", "--poll-seconds", "0")
                 self.assertEqual(code, 0, out)
                 self.assertEqual(runs, [None], "두 세션을 전체 시험 한 번으로")
+                self.assertEqual(called[-1], ("board", "sync"), "시험이 끝나면 현황판을 맞춘다")
+                self.assertEqual(len(crew.batch.passed_commits(self.repo)), 1)
                 code, out = run("pool", "submit", "--root", root, "--who", "b", "--branch", "main")
                 self.assertEqual(code, 0, out)
         finally:

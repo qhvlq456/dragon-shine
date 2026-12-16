@@ -5,7 +5,7 @@
 ## 1. 스킬 한눈에 보기
 | 스킬 | 하는 일 | 부르는 법 | 원본 위치 |
 |---|---|---|---|
-| `dragon-shine-planning` | 마일스톤·Phase·항목 상태, 확인이 필요한 것, 자식 세션 현황을 문서로 관리하고 패널로 보여 줌 | "다음 뭐 해?", "어디까지 했어?", "계획 세워", "이건 나중에", `/dragon-shine-planning` | 이 저장소 루트 |
+| `dragon-shine-planning` | 마일스톤·개발 현황판(대·중·소 분류), 자식 세션 현황을 문서로 관리하고 패널로 보여 줌 | "다음 뭐 해?", "어디까지 했어?", "계획 세워", "이건 나중에", `/dragon-shine-planning` | 이 저장소 루트 |
 | `dragon-shine-lean` | 토큰을 아끼는 작업 규칙 | "토큰 아껴", `/dragon-shine-lean` | `lean/` |
 | `dragon-shine-sdd-tdd` | 기능 개발·버그 수정: 로직은 테스트로, 표현은 화면 캡처로 | "만들어줘", "구현해줘", "고쳐줘" | `skills/` |
 | `dragon-shine-unity-verify` | 컴파일·테스트 실행과 증거 | "테스트 돌려", "검증해" | `skills/` |
@@ -22,9 +22,9 @@
 
 ## 2. 하루 흐름
 1. **새 세션을 열면:** "dragon-shine-planning 켜줘"라고 말한다. AI가 환경 점검(`doctor.py`), 규칙 검사(`shine.py check`), 패널 열기를 한다.
-2. **이어서 일할 때:** "어디까지 했어?" → 진행률, 지금 Phase, 남은 항목과 이유, 확인이 필요한 것을 짧게 듣는다.
+2. **이어서 일할 때:** "어디까지 했어?" → 진행률, 지금 Phase, 남은 항목과 막힌 이유, 직접 볼 것을 짧게 듣는다.
 3. **기능을 만들 때:** "○○ 만들어줘" → `dragon-shine-sdd-tdd`가 짧은 스펙을 쓰고 바로 만든다.
-4. **자식 세션이 끝나면(자동):** 메인이 git으로 결과를 확인하고 패널의 세션 표와 확인 목록을 고친다.
+4. **자식 세션이 끝나면(자동):** 메인이 git으로 결과를 확인하고 패널의 세션 표를, 대장이 현황판을 고친다.
 5. **대화가 길어지면:** 기능 하나가 끝난 때에 `/compact 다음 할 일·결정·세션·커밋만 남겨`로 직접 압축한다(lean 1장).
 
 ## 3. 말로 부르는 법
@@ -49,8 +49,12 @@
 | `check` | 문서 형식 규칙 검사(위반 0이어야 함) | `check` |
 | `now "일" --why "이유"` | 지금 하는 한 가지 | `now "041 Red" --why "045 반영됨"` |
 | `log "변화"` | 최근 변화 한 줄 추가 | `log "인벤토리 목업 확정"` |
-| `need add "요약" --how "확인 방법" [--detail "긴 설명" \| --detail-file 설명.md] [--file 그림.png …]` | 사용자 확인 목록에 번호를 매겨 추가(요약 50자 이내). png는 패널 자세히에 그림으로, html은 열기 링크로 | `need add "영입소 목업 확인" --how "QA/recruit/index.html 열기"` |
-| `need check/uncheck/remove N` · `need clear [--checked]` | 확인 표시·지우기(패널의 ☐를 누르면 체크·해제 토글, 목록에 남음) | `need clear --checked` |
+| `board show [대분류 또는 번호] [--owner 대장]` | 개발 현황판 보기 | `board show 화면` |
+| `board add 대 중 "소" [--branch …] [--see "볼 것"] [--detail …] [--file 그림.png] [--feedback]` | 할 일 넣기. `--see`는 사용자가 볼 것, `--feedback`은 중간 단계에서 나온 피드백 | `board add 화면 상점 "묶음 상품 표시" --branch feature/shop` |
+| `board set 번호[,번호] …` | 단계·막힘·볼 것 고치기. 끝남은 `--approved "사용자 말"` 필요 | `board set 12 --blocked "그림 기다림"` |
+| `board drop 번호 --reason "이유"` | 빼기(기록이 남음) | `board drop 14 --reason "사용자가 빼기로 함"` |
+| `board sync` | 분기를 보고 단계를 저절로 올림(`crew.py pool submit` 끝에도 돎) | `board sync` |
+| `board stage "이름" --step …` · `board start M2` · `board close [--carry]` | 중간 단계 옮기기, 마일스톤 열기·닫기(자세히: `references/board.md`) | `board start M2` |
 | `session 이름 --title --state --summary` | 자식 세션 상태 | `session battle --state "working (050)"` |
 | `init --project "이름"` | 새 프로젝트 뼈대 | `init --project "MyGame"` |
 
@@ -77,8 +81,8 @@
 
 ## 6. 마일스톤 패널
 - **열기:** 채팅 입력창(터미널이 아님)에 `/shine`. 또는 AI에게 "패널 열어줘".
-- **보는 법:** 탭(M1~Mn·나중에 할 일)을 눌러 전환한다. Phase 제목을 누르면 펼치고 접는다. 결정 기록과 지난 변화도 눌러서 펼친다.
-- **읽는 파일:** 로드맵·마일스톤 문서(커밋됨) + 상태 파일(메인만 씀, git 제외). 4초마다 다시 읽는다.
+- **보는 법:** 탭(M1~Mn·나중에 할 일)을 눌러 전환한다. 진행 중 마일스톤은 현황판이 나온다: 대분류를 누르면 중·소분류가 펼쳐지고, 👀가 붙은 줄은 직접 볼 것이다. 항목을 누르면 설명·그림·열기가 나온다. 끝난 마일스톤은 Phase 제목을 눌러 펼친다. 결정 기록과 지난 변화도 눌러서 펼친다.
+- **읽는 파일:** 로드맵·마일스톤 문서(커밋됨) + 상태 파일·현황판(git 제외). 4초마다 다시 읽는다.
 
 ## 7. 문제 해결
 | 증상 | 원인 | 해결 |

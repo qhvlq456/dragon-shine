@@ -24,6 +24,8 @@ CONFIG_CANDIDATES = ("shine.config.json", "docs/shine.config.json", "Docs/shine.
 REQUIRED_FILES = (
     "SKILL.md",
     "scripts/shine.py",
+    "scripts/board.py",
+    "scripts/shine_files.py",
     "references/build-management.md",
     "references/templates/ROADMAP.md",
     "references/templates/M1.md",

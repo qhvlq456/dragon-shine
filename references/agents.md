@@ -4,15 +4,15 @@
 
 | AI | 스킬을 읽는 법 | 계획 보기 | 상태 고치기 |
 |---|---|---|---|
-| Claude Code(데스크톱·CLI) | 스킬 `dragon-shine-planning` | 채팅 옆 패널(`pane/` 모드, `/shine`) + `shine.py show` | `shine.py now/log/need/session` 또는 상태 파일 직접 |
+| Claude Code(데스크톱·CLI) | 스킬 `dragon-shine-planning` | 채팅 옆 패널(`pane/` 모드, `/shine`) + `shine.py show` | `shine.py now/log/session/board` |
 | Codex | `.codex/skills/dragon-shine-planning/SKILL.md` | `python <스킬 폴더>/scripts/shine.py show` | 같음 |
 | Cursor | `.cursor/skills/…` 또는 규칙에서 이 파일을 가리킴 | 같음(터미널) | 같음 |
 | Gemini·기타 | 이 SKILL.md를 직접 읽음 | 같음 | 같음 |
 
 ## 공통 약속
-- 사용자에게 보고할 때는 `shine.py show`가 보여 주는 내용을 그대로 요약한다: 마일스톤 진행률, 지금 Phase, 남은 항목과 이유, 확인이 필요한 것, 자식 세션.
+- 사용자에게 보고할 때는 `shine.py show`가 보여 주는 내용을 그대로 요약한다: 마일스톤 진행률, 지금 Phase, 남은 항목과 막힌 이유, 사용자가 볼 것, 자식 세션.
 - 일을 마치면 `shine.py check`가 통과해야 한다(종료 코드 0). 실패하면 고치고 커밋한다.
-- 상태 파일(`.shine/status.json`)은 **한 세션(메인)만** 쓴다. 자식·병렬 세션은 마일스톤 문서의 항목 상태만 고치고, 메인에게 보고한다.
+- `now`·`session`은 메인만 쓴다. 할 일은 맡은 대장이 `shine.py board`로 고친다(여러 세션이 함께 써도 잠금으로 안전). `.shine/` 파일은 손으로 고치지 않는다.
 - 자식 세션을 띄울 수 없는 AI는 `sessions`를 비워 둔다.
 
 ## Claude Code 패널 올리기

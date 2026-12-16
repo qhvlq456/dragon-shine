@@ -1,0 +1,69 @@
+"""`.shine/` 상태 파일을 여러 세션이 함께 쓰기 위한 잠금과 바꿔 쓰기. 표준 라이브러리만 사용.
+
+잠금은 운영체제가 쥔다. 쓰던 프로그램이 죽으면 저절로 풀려 남는 잠금이 없다.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+from typing import Iterator
+
+LOCK_WAIT_SECONDS = 30
+RETRY_SECONDS = 0.05
+
+
+def shared_root(root: Path) -> Path:
+    """워크트리에서 불러도 상태 파일은 저장소 본체의 것 하나다(git에 매이지 않아 본체에만 있다)."""
+    done = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root, capture_output=True, text=True, encoding="utf-8")
+    common = Path(done.stdout.strip()) if done.returncode == 0 else Path()
+    return common.parent if common.name == ".git" else root
+
+
+def _try_lock(handle: int) -> bool:
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+@contextlib.contextmanager
+def locked(path: Path) -> Iterator[None]:
+    """path가 있는 폴더의 상태 파일을 혼자 쓴다. 읽고-고치고-쓰기를 통째로 감쌀 것."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = os.open(path.parent / "state.lock", os.O_CREAT | os.O_RDWR)
+    try:
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        while not _try_lock(handle):
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"{path.name}: 다른 세션이 {LOCK_WAIT_SECONDS}초 넘게 쓰고 있음. 다시 부를 것")
+            time.sleep(RETRY_SECONDS)
+        yield
+    finally:
+        os.close(handle)  # 닫으면 잠금도 풀린다
+
+
+def write_json(path: Path, data: dict) -> None:
+    """읽는 쪽이 반쯤 쓴 파일을 보지 않게 통째로 바꾼다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix(".part")
+    part.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    deadline = time.monotonic() + LOCK_WAIT_SECONDS
+    while True:
+        try:
+            os.replace(part, path)
+            return
+        except PermissionError:  # 윈도우: 패널이 읽는 순간에는 바꾸지 못한다
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(RETRY_SECONDS)

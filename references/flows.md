@@ -4,7 +4,7 @@ SKILL.md의 "흐름" 표가 가리키는 절차 원문. 해당 흐름일 때만 
 
 ### 재개 ("이어서", "다음 뭐 해?", "어디까지 했어?")
 1. 🟡 항목은 다시 검증하거나 사용자에게 확인할 목록으로 표시한다. 문서와 git 기록이 다르면 git 기록과 테스트 결과에 맞춰 고친다.
-2. 진행률, 지금 Phase, 남은 항목과 이유, 확인이 필요한 것을 짧게 말하고 다음 항목을 이어 간다.
+2. 진행률, 지금 Phase, 남은 항목과 막힌 이유, 사용자가 볼 것을 짧게 말하고 다음 항목을 이어 간다.
 3. 구현은 설정의 `implementSkill`(프로젝트마다 다름, 예: TDD 스킬)을 따른다. 항목 상태를 바꾸기 전에 `references/build-management.md`를 읽는다.
 
 ### 계획에서 구현으로 (어느 스킬을 쓰나)
@@ -44,9 +44,9 @@ SKILL.md의 "흐름" 표가 가리키는 절차 원문. 해당 흐름일 때만 
 
 ### 자식 세션 보고 (메인 세션)
 1. 알림마다 세션 목록과 최근 보고를 읽고 **git 기록으로 확인**한다.
-2. `shine.py session <이름> --title … --state "idle (답 기다림)" --summary "한 줄"`, 결정·확인할 것은 `shine.py need add "요약" --how "확인 방법"`(형식은 command-center 2장 5), 변화는 `shine.py log`, 지금 일은 `shine.py now "…" --why "…"`.
-3. 자식이 항목을 끝냈는데 마일스톤 문서 상태가 그대로면 그 세션에 요청하거나 직접 고친다. 계획에 없던 일이면 **범위 이탈**로 표시한다.
-4. 사용자 보고: `shine.py show`와 같은 내용을 짧게. 진행률, 지금 Phase, 자식 세션 표, 확인이 필요한 것.
+2. `shine.py session <이름> --title … --state "idle (답 기다림)" --summary "한 줄"`, 결정·확인할 것은 현황판 그 항목에 `shine.py board set N --see "무엇을 어떻게"`(`references/board.md` 3장), 변화는 `shine.py log`, 지금 일은 `shine.py now "…" --why "…"`.
+3. 자식이 항목을 끝냈는데 현황판 단계가 그대로면 `shine.py board sync`를 돌리고, 그래도 다르면 그 세션에 요청하거나 직접 고친다. 계획에 없던 일이면 **범위 이탈**로 표시한다.
+4. 사용자 보고: `shine.py show`와 같은 내용을 짧게. 진행률, 지금 Phase, 자식 세션 표, 사용자가 볼 것.
 
 
 ### 세 도구의 좋은 점 (설계 근거)
@@ -63,10 +63,10 @@ SKILL.md의 "흐름" 표가 가리키는 절차 원문. 해당 흐름일 때만 
 - **저장소는 공개다.** 커밋하는 순간 누구나 본다. 개인 정보·비밀키·비공개 프로젝트 이름과 내용은 문서·커밋 메시지에 적지 않는다(`tests/test_public_safe.py`가 파일을 검사).
 - 고친 뒤 `python -m unittest discover -s tests`(스킬 폴더에서)가 통과해야 한다.
 - 형식(상태 표기·`— 왜:`·`완료 조건:`·로드맵 표)을 바꾸면 `scripts/shine.py`와 `pane/hooks/register.tsx`를 함께 고치고, 테스트(`tests/test_shine.py`)에 새 형식의 경우를 추가한다.
-- 패널은 `claude plugin validate`와 타입 검사(`tsc -p <설치된 모드 폴더>`)를 통과해야 한다.
+- 패널은 `claude plugin validate`, `claude plugin test pane`, 타입 검사(`tsc -p <설치된 모드 폴더>`)를 통과해야 한다.
 
 ### 구성 세부
-- `pane/`: Claude Code 패널 모드. 탭(M1~Mn·나중에 할 일)을 눌러 전환. Phase 제목을 누르면 펼치고 접기(진행 중 Phase만 기본 펼침, 완료된 Phase도 눌러서 무엇을 했는지 봄), 마일스톤 문서의 "결정 기록"과 최근 변화의 지난 기록(최대 200개, 처음 5개만 보임)도 눌러서 펼침.
+- `pane/`: Claude Code 패널 모드. 탭(M1~Mn·나중에 할 일)을 눌러 전환. 진행 중 마일스톤은 개발 현황판(대·중·소 분류), 나머지는 문서의 Phase를 보인다. Phase 제목을 누르면 펼치고 접기(진행 중 Phase만 기본 펼침, 완료된 Phase도 눌러서 무엇을 했는지 봄), 마일스톤 문서의 "결정 기록"과 최근 변화의 지난 기록(최대 200개, 처음 5개만 보임)도 눌러서 펼침.
 - `scripts/crew.py`: 이름 검사(`name-check`), 하나뿐인 에디터 차례(`lock take/free/show`), 세션을 닫기 전 점검과 워크트리 이름 바꾸기(`worktree check/rename`). 지휘 문서 6장.
 - `guard/`: 언어 지킴이 훅(사용자 언어 강제): 요청마다 규칙 주입, 도구 호출마다 영어 문장 경고, 턴 끝에 차단. 설치 `python guard/install.py`.
 - `references/templates/`: `init`이 쓰는 로드맵·M1 뼈대.

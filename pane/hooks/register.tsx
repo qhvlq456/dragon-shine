@@ -4,14 +4,14 @@
 // 읽는 파일(4초마다, 바뀌었을 때만):
 // - 로드맵(기본 docs/ROADMAP.md): 마일스톤 표(| M1 | 상태 | 주제 | `문서` |)와 "## 나중에 할 일" 목록
 // - 로드맵 표가 가리키는 마일스톤 문서 전부: "## Phase k — 제목", "완료 조건: ...", "- ✅/🟡/⬜ 항목"
-// - 상태 파일(기본 .shine/status.json): 메인 세션이 scripts/shine.py로 쓰는 지금 할 일·확인이 필요한 것·자식 세션
-// 패널은 계획 문서를 읽기만 한다. 문서는 메인 세션이 스킬 규칙대로 고친다.
-// 쓰는 것은 하나: "확인이 필요해요" 체크박스를 누르면 상태 파일의 그 항목 checked만 바꾼다.
+// - 상태 파일(기본 .shine/status.json): scripts/shine.py로 쓰는 지금 할 일·최근 변화·자식 세션
+// - 현황판(.shine/board.json): 진행 중인 마일스톤의 할 일. 대장들이 shine.py board로 고친다(문서의 Phase 대신 이것을 그린다)
+// 패널은 위 파일을 읽기만 한다. 쓰는 것은 하나: 사용자가 누른 확인 표시(.shine/board-checks.json, 패널만 쓴다).
 
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { ItemState, MilestoneDoc, MilestoneStatus, NeedItem, PlanPhase, PlanView, RoadmapMilestone } from '../types'
+import type { Board, BoardChecks, BoardItem, BoardStep, DecisionEntry, ItemState, MilestoneDoc, MilestoneStatus, PlanPhase, PlanView, RoadmapMilestone } from '../types'
 
 const PANE = 'dragon-shine-planning'
 const TITLE = '마일스톤'
@@ -19,7 +19,10 @@ const COMMAND = 'shine'
 const POLL_MS = 4000
 const CONFIG_CANDIDATES = ['shine.config.json', 'docs/shine.config.json', 'Docs/shine.config.json']
 const DEFAULT_CONFIG = { project: 'My Game', roadmap: 'docs/ROADMAP.md', status: '.shine/status.json' }
+const BOARD_FILE = '.shine/board.json'
+const CHECKS_FILE = '.shine/board-checks.json'
 const BAR_CELLS = 26
+const AREA_BAR_CELLS = 12
 // 패널이 읽는 최근 변화 수(shine.py도 이만큼 보관). 처음엔 CHANGES_SHOWN개만 보이고 눌러서 전부 펼친다.
 const MAX_CHANGES = 200
 const CHANGES_SHOWN = 5
@@ -27,10 +30,8 @@ const HISTORY_KEY = '기록'
 
 const LATER_TAB = 'later'
 
-import type { DecisionEntry } from '../types'
-
-const EMPTY: PlanView = { project: '', milestones: [], activeId: '', docs: {}, later: [], status: null, problems: [] }
-const view = atom({ plugin: 'dragon-shine-planning-pane', key: 'view' } as const, EMPTY, { shape: 'plan-4' })
+const EMPTY: PlanView = { project: '', milestones: [], activeId: '', docs: {}, later: [], status: null, board: null, checks: {}, problems: [] }
+const view = atom({ plugin: 'dragon-shine-planning-pane', key: 'view' } as const, EMPTY, { shape: 'plan-5' })
 // 사용자가 누른 탭(M1~Mn 또는 나중에 할 일). 빈 문자열이면 진행 중인 마일스톤.
 const tab = atom({ plugin: 'dragon-shine-planning-pane', key: 'tab' } as const, '', { shape: 'tab-1' })
 
@@ -38,10 +39,9 @@ const tab = atom({ plugin: 'dragon-shine-planning-pane', key: 'tab' } as const, 
 const toggled = atom({ plugin: 'dragon-shine-planning-pane', key: 'toggled' } as const, [] as string[], { shape: 'toggled-1' })
 
 let lastStamp = ''
-let statusFile = ''
 let rootDir = ''
 
-// 확인 항목의 그림·html. 경로는 how·detail 글과 files 칸에서 찾는다(상대 경로는 프로젝트 기준).
+// 항목의 그림·html. 경로는 see·detail 글과 files 칸에서 찾는다(상대 경로는 프로젝트 기준).
 const FILE_PATTERN = /(?:[A-Za-z]:[\\/])?[\w.\-\\/가-힣]+\.(?:png|jpe?g|gif|html?)(?:#[\w\-]+)?/giu
 // 한 그림(펼친 칸 전체 합도) 상한. Image는 한 화면에 2 MiB까지라 그보다 작게 잡는다.
 const PICTURE_BUDGET = 1_800_000
@@ -142,32 +142,17 @@ function parseMilestone(body: string): MilestoneDoc {
   return { concept: concept ? (concept[1] ?? '').trim() : '', phases, decisions }
 }
 
-function parseNeeds(raw: unknown, problems: string[]): NeedItem[] {
-  if (!Array.isArray(raw)) {
-    return []
-  }
-  const needs: NeedItem[] = []
-  raw.forEach((n: Partial<NeedItem> | null, index) => {
-    if (!n || typeof n !== 'object' || typeof n.id !== 'number' || !n.title) {
-      problems.push(`needsYou[${index}] 형식이 아닙니다 — shine.py need add로 다시 넣어 주세요.`)
-      return
-    }
-    needs.push({
-      id: n.id,
-      added: String(n.added ?? ''),
-      title: String(n.title),
-      how: String(n.how ?? ''),
-      detail: String(n.detail ?? ''),
-      files: Array.isArray(n.files) ? n.files.map(String) : [],
-      checked: n.checked === true,
-    })
-  })
+function parseBoard(body: string): Board | null {
+  try {
+    const raw = JSON.parse(body) as Board
 
-  // 번호 오름차순. 체크해도 자리를 바꾸지 않는다(토글).
-  return needs.sort((a, b) => a.id - b.id)
+    return Array.isArray(raw.items) && Array.isArray(raw.areas) ? raw : null
+  } catch {
+    return null
+  }
 }
 
-function parseStatus(body: string, problems: string[]): MilestoneStatus | null {
+function parseStatus(body: string): MilestoneStatus | null {
   try {
     const raw = JSON.parse(body) as Partial<MilestoneStatus>
 
@@ -178,7 +163,6 @@ function parseStatus(body: string, problems: string[]): MilestoneStatus | null {
       changes: Array.isArray(raw.changes)
         ? raw.changes.slice(0, MAX_CHANGES).map(c => ({ time: String(c?.time ?? ''), text: String(c?.text ?? '') }))
         : [],
-      needsYou: parseNeeds(raw.needsYou, problems),
       sessions: Array.isArray(raw.sessions)
         ? raw.sessions.map(s => ({
             name: String(s?.name ?? ''),
@@ -230,7 +214,7 @@ async function readConfig($: EngineInterface, root: string): Promise<typeof DEFA
 }
 
 // 세션 작업 폴더는 cd·워크트리 진입으로 자주 바뀐다(하위 폴더, .claude/worktrees/<이름>).
-// 그대로 쓰면 로드맵·상태 파일을 못 읽어 마일스톤·확인 목록이 사라진다. 그래서 프로젝트 뿌리를 찾는다:
+// 그대로 쓰면 로드맵·상태 파일을 못 읽어 마일스톤·현황판이 사라진다. 그래서 프로젝트 뿌리를 찾는다:
 // 워크트리면 그 앞 폴더(상태 파일은 git 밖이라 뿌리에만 있다), 그다음 설정 파일이 있는 위쪽 폴더.
 const WORKTREE_MARK = /[\\/]\.claude[\\/]worktrees[\\/].*$/
 const MAX_PARENT_STEPS = 8
@@ -266,12 +250,14 @@ async function load($: EngineInterface): Promise<void> {
   const config = await readConfig($, root)
   const roadmapPath = joinPath(root, config.roadmap)
   const statusPath = joinPath(root, config.status)
-  statusFile = statusPath
   rootDir = root
   const roadmapBody = await $.fs.read(roadmapPath).catch(() => '')
   const { milestones, later } = parseRoadmap(roadmapBody)
   const docPaths = milestones.filter(m => m.doc).map(m => joinPath(root, m.doc))
-  const stamps = [await stampOf($, roadmapPath), await stampOf($, statusPath)]
+  const stamps: string[] = []
+  for (const path of [roadmapPath, statusPath, joinPath(root, BOARD_FILE), joinPath(root, CHECKS_FILE)]) {
+    stamps.push(await stampOf($, path))
+  }
   for (const path of docPaths) {
     stamps.push(await stampOf($, path))
   }
@@ -298,10 +284,16 @@ async function load($: EngineInterface): Promise<void> {
     docs[m.id] = parseMilestone(body)
   }
   const statusBody = await $.fs.read(statusPath).catch(() => '')
-  const status = statusBody ? parseStatus(statusBody, problems) : null
+  const status = statusBody ? parseStatus(statusBody) : null
   if (statusBody && !status) {
     problems.push(`${config.status} 형식이 잘못됐습니다.`)
   }
+  const boardBody = await $.fs.read(joinPath(root, BOARD_FILE)).catch(() => '')
+  const board = boardBody ? parseBoard(boardBody) : null
+  if (boardBody && !board) {
+    problems.push(`${BOARD_FILE} 형식이 잘못됐습니다.`)
+  }
+  const checks = await readChecks($)
   await update($, view, () => ({
     project: config.project,
     milestones,
@@ -309,18 +301,20 @@ async function load($: EngineInterface): Promise<void> {
     docs,
     later,
     status,
+    board,
+    checks,
     problems,
   }))
 }
 
-function bar(done: number, built: number, total: number): string {
+function bar(done: number, built: number, total: number, cells = BAR_CELLS): string {
   if (total === 0) {
-    return '░'.repeat(BAR_CELLS)
+    return '░'.repeat(cells)
   }
-  const doneCells = Math.round((done / total) * BAR_CELLS)
-  const builtCells = Math.min(BAR_CELLS - doneCells, Math.round((built / total) * BAR_CELLS))
+  const doneCells = Math.round((done / total) * cells)
+  const builtCells = Math.min(cells - doneCells, Math.round((built / total) * cells))
 
-  return '█'.repeat(doneCells) + '▓'.repeat(builtCells) + '░'.repeat(BAR_CELLS - doneCells - builtCells)
+  return '█'.repeat(doneCells) + '▓'.repeat(builtCells) + '░'.repeat(cells - doneCells - builtCells)
 }
 
 function count(phase: PlanPhase, state: ItemState): number {
@@ -338,8 +332,10 @@ function milestoneMark(status: string): string {
   return /진행/.test(status) ? '●' : '○'
 }
 
+const isWaiting = (state: string) => /needs|대기|input/i.test(state)
+
 function sessionMark(state: string): string {
-  if (/needs|대기|input/i.test(state)) {
+  if (isWaiting(state)) {
     return '⚠️'
   }
   if (/work|진행|running/i.test(state)) {
@@ -351,8 +347,8 @@ function sessionMark(state: string): string {
 
 const ITEM_MARK: Record<ItemState, string> = { done: '✅', built: '🟡', todo: '⬜' }
 
-function filesOf(n: NeedItem): string[] {
-  const found = [...n.files, ...`${n.how}\n${n.detail}`.matchAll(FILE_PATTERN)].map(m => (typeof m === 'string' ? m : m[0]))
+function filesOf(n: BoardItem): string[] {
+  const found = [...n.files, ...`${n.see}\n${n.detail}`.matchAll(FILE_PATTERN)].map(m => (typeof m === 'string' ? m : m[0]))
 
   return [...new Set(found.map(f => f.trim()))]
 }
@@ -392,18 +388,22 @@ async function loadPicture($: EngineInterface, path: string): Promise<Picture> {
   return picture
 }
 
-// 체크박스: 상태 파일을 다시 읽어 그 번호의 checked만 바꿔 쓴다(다른 칸은 shine.py가 쓴 그대로).
-async function setChecked($: EngineInterface, id: number, checked: boolean): Promise<void> {
-  if (!statusFile) {
-    return
+async function readChecks($: EngineInterface): Promise<BoardChecks> {
+  const body = await $.fs.read(joinPath(rootDir, CHECKS_FILE)).catch(() => '')
+  try {
+    return body ? (JSON.parse(body) as BoardChecks) : {}
+  } catch {
+    return {}
   }
-  const raw = JSON.parse(await $.fs.read(statusFile)) as { needsYou?: Array<Partial<NeedItem>> }
-  const need = (raw.needsYou ?? []).find(n => n?.id === id)
-  if (!need) {
-    return
-  }
-  need.checked = checked
-  await $.fs.write(statusFile, JSON.stringify(raw, null, 2) + '\n')
+}
+
+const isChecked = (item: BoardItem, checks: BoardChecks) => item.see !== '' && checks[String(item.id)] === item.asked
+
+async function flipChecked($: EngineInterface, item: BoardItem): Promise<void> {
+  const checks = await readChecks($)
+  const { [String(item.id)]: before, ...rest } = checks
+  const next = before === item.asked ? rest : { ...rest, [String(item.id)]: item.asked }
+  await $.fs.write(joinPath(rootDir, CHECKS_FILE), JSON.stringify(next, null, 1) + '\n')
   lastStamp = ''
   await load($)
 }
@@ -452,12 +452,11 @@ export const register: Register = on => {
     const picked = await read($, tab)
     const selectedId = picked || v.activeId
     const status = v.status
-    const waiting = (status?.sessions ?? []).filter(s => /needs|대기|input/i.test(s.state))
     const flipped = await read($, toggled)
-    const needs = status?.needsYou ?? []
+    const board = v.board && v.board.milestone === selectedId ? v.board : null
     const shown: Record<string, Picture> = {}
-    for (const n of needs.filter(item => flipped.includes(`need/${item.id}`))) {
-      for (const path of filesOf(n).filter(isPicture)) {
+    for (const open of (board?.items ?? []).filter(item => flipped.includes(itemKey(item)))) {
+      for (const path of filesOf(open).filter(isPicture)) {
         shown[path] = await loadPicture($, path).catch(() => ({ stamp: '', base64: '' as const, size: 0, error: '읽기 실패' }))
       }
     }
@@ -506,15 +505,11 @@ export const register: Register = on => {
           </Box>
         ) : null}
 
-        {needs.length > 0 || waiting.length > 0
-          ? renderNeeds(elements, needs, waiting.map(s => s.title), shown, flipped, flip, (id, checked) =>
-              void setChecked($, id, checked).catch(() => undefined),
-            )
-          : null}
-
         {selectedId === LATER_TAB
           ? renderLater(Box, Text, v)
-          : renderMilestone(Box, Button, Text, v, selectedId, flipped, flip)}
+          : renderMilestone(elements, v, selectedId, flipped, flip, board
+              ? renderBoard(elements, board, v.checks, shown, flipped, flip, item => void flipChecked($, item).catch(() => undefined))
+              : null)}
 
         {changes.length > 0 ? (
           <Box flexDirection="column">
@@ -541,6 +536,7 @@ export const register: Register = on => {
             <Box flexDirection="column">
               <Text>
                 {sessionMark(s.state)} {s.title} <Text dimColor>({s.state})</Text>
+                {isWaiting(s.state) ? <Text color="yellow"> 답을 기다립니다</Text> : null}
               </Text>
               {s.summary ? <Text dimColor>   {s.summary}</Text> : null}
             </Box>
@@ -553,98 +549,232 @@ export const register: Register = on => {
 
 type Elements = ReturnType<EngineInterface['ui']['resolve']>
 
-// 한 항목 = 체크박스 줄(☐/☑ #번호 요약 · 날짜) + 확인 방법 + 자세히(설명 전체·그림·html 열기).
-// 체크는 토글: 눌러도 자리를 지키고 표시만 바뀐다(☑·흐림). 순서는 번호 오름차순 그대로.
-function renderNeeds(
+const STEP_MARK: Record<BoardStep, string> = { '할 일': '○', '만드는 중': '◔', '시험 통과': '◑', '합쳐짐': '◕', '끝남': '✅' }
+const STEP_COLOR: Record<BoardStep, string | undefined> = { '할 일': undefined, '만드는 중': 'yellow', '시험 통과': 'cyan', '합쳐짐': 'blue', '끝남': 'green' }
+const STEPS = Object.keys(STEP_MARK) as BoardStep[]
+const DROPPED_KEY = 'board/뺀 항목'
+const STAGE_DONE = '끝남'
+
+const itemKey = (item: BoardItem) => `item/${item.id}`
+const inStep = (items: BoardItem[], step: BoardStep) => items.filter(item => item.step === step).length
+
+type BoardDraw = {
+  elements: Elements
+  checks: BoardChecks
+  shown: Record<string, Picture>
+  flipped: string[]
+  flip: (key: string) => void
+  check: (item: BoardItem) => void
+  budget: number
+}
+
+// 대분류(접기·막대·끝난 수) → 중분류 → 소분류 한 줄. 사용자가 볼 것은 그 분류 맨 위에 두고, 접혀 있어도 보인다.
+function renderBoard(
   elements: Elements,
-  needs: NeedItem[],
-  waiting: string[],
+  board: Board,
+  checks: BoardChecks,
   shown: Record<string, Picture>,
   flipped: string[],
   flip: (key: string) => void,
-  check: (id: number, checked: boolean) => void,
+  check: (item: BoardItem) => void,
 ) {
-  const { Box, Button, Image, Link, Markdown, Text } = elements
-  const left = needs.filter(n => !n.checked).length
-  let budget = PICTURE_BUDGET
-  const row = (n: NeedItem) => {
-    const key = `need/${n.id}`
-    const open = flipped.includes(key)
-    const files = filesOf(n)
-    const pictureCount = files.filter(isPicture).length
-    const pageCount = files.length - pictureCount
-    const extra = [pictureCount ? `그림 ${pictureCount}` : '', pageCount ? `html ${pageCount}` : ''].filter(Boolean).join('·')
+  const { Box, Button, Text } = elements
+  const draw: BoardDraw = { elements, checks, shown, flipped, flip, check, budget: PICTURE_BUDGET }
+  const owners = new Map(board.areas.map(a => [a.area, a.owner]))
+  const areas = [...new Set([...board.areas.map(a => a.area), ...board.items.map(i => i.area)])]
+  const toSee = board.items.filter(i => i.see && !isChecked(i, checks)).length
+  const droppedOpen = flipped.includes(DROPPED_KEY)
 
-    return (
+  return (
+    <Box flexDirection="column" gap={1}>
       <Box flexDirection="column">
-        <Button key={`check-${n.id}`} onPress={() => check(n.id, !n.checked)}>
-          <Text dimColor={n.checked}>
-            {n.checked ? '☑' : '☐'} <Text bold={!n.checked}>#{n.id}</Text> {n.title}
-          </Text>{' '}
-          <Text dimColor>{n.added.slice(5)}</Text>
-        </Button>
-        {n.how ? (
-          <Text color={n.checked ? undefined : 'yellow'} dimColor={n.checked}>
-            {'    '}확인: {n.how}
+        <Text>
+          {bar(inStep(board.items, '끝남'), inStep(board.items, '합쳐짐'), board.items.length)}{' '}
+          <Text bold>
+            끝남 {inStep(board.items, '끝남')}/{board.items.length}
           </Text>
-        ) : null}
-        {n.detail || files.length > 0 ? (
-          <Button key={`detail-${n.id}`} onPress={() => flip(key)}>
+        </Text>
+        <Box flexDirection="row" gap={1} flexWrap="wrap">
+          {STEPS.map(step => (
+            <Text color={STEP_COLOR[step]}>
+              {STEP_MARK[step]} {step} {inStep(board.items, step)}
+            </Text>
+          ))}
+        </Box>
+        {toSee > 0 ? <Text color="yellow">👀 직접 보실 것 {toSee}개 — 각 분류 맨 위에 있습니다</Text> : null}
+        <Text dimColor>갱신 {board.updated}</Text>
+      </Box>
+
+      {board.stages.length > 0 ? renderStages(elements, board) : null}
+
+      {areas.map(area => {
+        const items = board.items.filter(i => i.area === area)
+
+        return items.length > 0 ? renderArea(draw, area, owners.get(area) ?? '', items) : null
+      })}
+
+      {board.dropped.length > 0 ? (
+        <Box flexDirection="column">
+          <Button key="dropped" onPress={() => flip(DROPPED_KEY)}>
             <Text dimColor>
-              {'    '}
-              {open ? '▼ 접기' : `▶ 자세히${extra ? ` (${extra})` : ''}`}
+              {droppedOpen ? '▼' : '▶'} 뺀 항목 {board.dropped.length}
             </Text>
           </Button>
-        ) : null}
-        {open ? (
-          <Box flexDirection="column" paddingLeft={4}>
-            {n.detail ? <Markdown key={`md-${n.id}`} text={n.detail} /> : null}
-            {files.map(path => {
-              const name = path.replace(/^.*[\\/]/, '')
-              if (!isPicture(path)) {
-                return (
-                  <Text>
-                    🌐 <Link href={fileUrl(path)}>{name} 열기</Link> <Text dimColor>{path}</Text>
-                  </Text>
-                )
-              }
-              const picture = shown[path]
-              const fits = Boolean(picture?.base64) && (picture?.size ?? 0) <= budget
-              const why = picture && 'error' in picture ? picture.error : '한 번에 보일 그림이 많아 생략'
-              if (fits) {
-                budget -= picture?.size ?? 0
-              }
+          {droppedOpen
+            ? board.dropped.map(d => (
+                <Text dimColor>
+                  {'  '}
+                  {d.area} · {d.title} — {d.reason} ({d.droppedAt.slice(5, 10)})
+                </Text>
+              ))
+            : null}
+        </Box>
+      ) : null}
+    </Box>
+  )
+}
 
-              return (
-                <Box flexDirection="column">
-                  {fits ? (
-                    <Image source={{ png: picture?.base64 ?? '' }} columns={PICTURE_COLUMNS} rows={PICTURE_ROWS} alt={name} />
-                  ) : (
-                    <Text dimColor>
-                      🖼 {why}
-                    </Text>
-                  )}
+function renderStages({ Box, Text }: Elements, board: Board) {
+  const here = board.stages.find(s => s.step !== STAGE_DONE)
+
+  return (
+    <Box flexDirection="column">
+      <Text bold>중간 단계</Text>
+      {board.stages.map(stage => {
+        const feedback = board.items.filter(i => i.feedback === stage.name)
+        const isHere = stage === here
+
+        return (
+          <Text dimColor={!isHere}>
+            {stage.step === STAGE_DONE ? '✅' : isHere ? '▶' : '○'} <Text bold={isHere}>{stage.name}</Text>
+            {isHere ? <Text color="cyan"> {stage.step}</Text> : null}
+            {stage.goal ? ` — ${stage.goal}` : ''}
+            {feedback.length > 0 ? <Text color="magenta"> 💬 피드백 {inStep(feedback, '끝남')}/{feedback.length}</Text> : null}
+          </Text>
+        )
+      })}
+    </Box>
+  )
+}
+
+function renderArea(draw: BoardDraw, area: string, owner: string, items: BoardItem[]) {
+  const { Box, Button, Text } = draw.elements
+  const key = `board/${area}`
+  const isOpen = draw.flipped.includes(key)
+  const done = inStep(items, '끝남')
+  const needsUser = (item: BoardItem) => item.see !== '' && !isChecked(item, draw.checks)
+  const first = items.filter(needsUser)
+  const blocked = items.filter(i => i.blocked).length
+  const rest = items.filter(i => !needsUser(i))
+  const groups = [...new Set(rest.map(i => i.group))]
+
+  return (
+    <Box flexDirection="column">
+      <Button key={`area-${area}`} onPress={() => draw.flip(key)}>
+        <Text bold>
+          {isOpen ? '▼' : '▶'} {area}
+        </Text>{' '}
+        <Text>
+          {bar(done, inStep(items, '합쳐짐'), items.length, AREA_BAR_CELLS)} {done}/{items.length}
+        </Text>
+        {blocked > 0 ? <Text color="red"> ⛔{blocked}</Text> : null}
+      </Button>
+      {isOpen && owner ? <Text dimColor>{'  '}담당 {owner}</Text> : null}
+      {first.map(item => renderItem(draw, item, true))}
+      {isOpen
+        ? groups.map(group => {
+            const mine = rest.filter(i => i.group === group)
+
+            return (
+              <Box flexDirection="column">
+                <Text>
+                  {'  '}
+                  <Text underline>{group}</Text>{' '}
                   <Text dimColor>
-                    <Link href={fileUrl(path)}>{name} 원본 열기</Link> {path}
+                    {inStep(mine, '끝남')}/{mine.length}
                   </Text>
-                </Box>
-              )
-            })}
-          </Box>
-        ) : null}
-      </Box>
+                </Text>
+                {mine.map(item => renderItem(draw, item, false))}
+              </Box>
+            )
+          })
+        : null}
+    </Box>
+  )
+}
+
+// 소분류 한 줄. 누르면 설명·그림·html 열기가 나온다. withGroup: 맨 위로 올라온 줄에는 중분류 이름을 같이 쓴다.
+function renderItem(draw: BoardDraw, item: BoardItem, withGroup: boolean) {
+  const { Box, Button, Markdown, Text } = draw.elements
+  const isOpen = draw.flipped.includes(itemKey(item))
+  const files = filesOf(item)
+  const checked = isChecked(item, draw.checks)
+
+  return (
+    <Box flexDirection="column" paddingLeft={2}>
+      <Button key={`item-${item.id}`} onPress={() => draw.flip(itemKey(item))}>
+        <Text dimColor={item.step === '끝남'}>
+          {withGroup ? '👀' : <Text color={STEP_COLOR[item.step]}>{STEP_MARK[item.step]}</Text>} {withGroup ? `${item.group} › ` : ''}
+          {item.title}
+        </Text>
+        <Text color={STEP_COLOR[item.step]} dimColor={item.step === '할 일'}>
+          {' '}
+          {item.step}
+        </Text>
+        {item.feedback ? <Text color="magenta"> 💬 {item.feedback}</Text> : null}
+      </Button>
+      {item.blocked ? <Text color="red">{'   '}⛔ 막힘: {item.blocked}</Text> : null}
+      {item.see && (withGroup || isOpen) ? (
+        <Box flexDirection="column" paddingLeft={3}>
+          <Text color="yellow">{item.see}</Text>
+          <Button key={`check-${item.id}`} onPress={() => draw.check(item)}>
+            <Text>{checked ? '☑ 확인함(누르면 해제)' : '☐ 봤으면 누르기'}</Text>
+          </Button>
+        </Box>
+      ) : null}
+      {isOpen ? (
+        <Box flexDirection="column" paddingLeft={3}>
+          <Text dimColor>
+            #{item.id}
+            {item.owner ? ` · 담당 ${item.owner}` : ''}
+            {item.branch ? ` · 분기 ${item.branch}` : ''}
+          </Text>
+          {item.approved ? <Text dimColor>승인: {item.approved}</Text> : null}
+          {item.detail ? <Markdown key={`md-${item.id}`} text={item.detail} /> : null}
+          {files.map(path => renderFile(draw, path))}
+        </Box>
+      ) : null}
+    </Box>
+  )
+}
+
+function renderFile(draw: BoardDraw, path: string) {
+  const { Box, Image, Link, Text } = draw.elements
+  const name = path.replace(/^.*[\\/]/, '')
+  if (!isPicture(path)) {
+    return (
+      <Text>
+        🌐 <Link href={fileUrl(path)}>{name} 열기</Link>
+      </Text>
     )
+  }
+  const picture = draw.shown[path]
+  const fits = Boolean(picture?.base64) && (picture?.size ?? 0) <= draw.budget
+  const why = picture && 'error' in picture ? picture.error : '한 번에 보일 그림이 많아 생략'
+  if (fits) {
+    draw.budget -= picture?.size ?? 0
   }
 
   return (
     <Box flexDirection="column">
-      <Text bold>
-        확인이 필요해요 <Text dimColor>남음 {left} · 확인함 {needs.length - left} — ☐를 눌러 체크·해제</Text>
+      {fits ? (
+        <Image source={{ png: picture?.base64 ?? '' }} columns={PICTURE_COLUMNS} rows={PICTURE_ROWS} alt={name} />
+      ) : (
+        <Text dimColor>🖼 {why}</Text>
+      )}
+      <Text dimColor>
+        <Link href={fileUrl(path)}>{name} 원본 열기</Link>
       </Text>
-      {needs.map(row)}
-      {waiting.map(title => (
-        <Text color="yellow">⚠️ {title}: 세션에서 답을 기다립니다</Text>
-      ))}
     </Box>
   )
 }
@@ -661,21 +791,22 @@ function renderLater(Box: Elements['Box'], Text: Elements['Text'], v: PlanView) 
   )
 }
 
+// board: 이 마일스톤의 현황판을 그린 것. 있으면 문서의 Phase 대신 보인다(할 일의 원본은 하나).
 function renderMilestone(
-  Box: Elements['Box'],
-  Button: Elements['Button'],
-  Text: Elements['Text'],
+  elements: Elements,
   v: PlanView,
   id: string,
   flipped: string[],
   flip: (key: string) => void,
+  board: ReturnType<typeof renderBoard> | null,
 ) {
+  const { Box, Button, Text } = elements
   const milestone = v.milestones.find(m => m.id === id)
   if (!milestone) {
     return <Text dimColor>로드맵에 마일스톤이 없습니다.</Text>
   }
   const doc = v.docs[id]
-  const phases = doc?.phases ?? []
+  const phases = board ? [] : (doc?.phases ?? [])
   const all = phases.flatMap(phase => phase.items)
   const doneAll = all.filter(item => item.state === 'done').length
   const builtAll = all.filter(item => item.state === 'built').length
@@ -691,6 +822,8 @@ function renderMilestone(
         {doc?.concept ? <Text dimColor>한 줄 개념: {doc.concept}</Text> : null}
         {!doc ? <Text dimColor>아직 계획 문서가 없습니다. 앞 마일스톤이 끝나면 작성합니다.</Text> : null}
       </Box>
+
+      {board}
 
       {all.length > 0 ? (
         <Box flexDirection="column">

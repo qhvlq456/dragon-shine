@@ -118,7 +118,16 @@ def recover(root: Path) -> None:
             os.replace(path, back)
 
 
+def passed_commits(root: Path) -> list[str]:
+    """묶음 시험을 통과한 커밋(오래된 것부터). 현황판이 '시험 통과'로 올릴 때 본다."""
+    path = batch_dir(root, "passed-commits.json")
+    return json.loads(path.read_text(encoding="utf-8"))["commits"] if path.exists() else []
+
+
 def finish(root: Path, sub: Submission, outcome: Outcome) -> None:
+    if outcome.status == "통과":
+        commits = [sha for sha in passed_commits(root) if sha != sub.sha] + [sub.sha]
+        write_json(batch_dir(root, "passed-commits.json"), {"commits": commits[-KEEP_PASSED:]})
     write_json(batch_dir(root, "done", file_of(sub.who)), {"sha": sub.sha, **asdict(outcome)})
     batch_dir(root, "running", file_of(sub.who)).unlink(missing_ok=True)
 
