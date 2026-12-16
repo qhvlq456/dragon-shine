@@ -324,6 +324,107 @@ class PoolTests(WorktreeTests):
             os.chdir(here)
         self.assertNotIn("사용 중", run("pool", "show", "--root", root)[1])
 
+    @contextlib.contextmanager
+    def batches(self, free_gb: float = 99, **editors):
+        """묶음을 돌릴 준비. 돌려주는 during에 할 일을 넣으면 그 이름의 묶음이 시험을 도는 도중에 부른다. runs = 시험이 돈 자리."""
+        root = self.make_slots()
+        self.setting(batch={"integrate": "main"}, editors={"pool": 2, **editors})
+        git(self.repo, "remote", "add", "origin", root)
+        during, runs = {}, []
+
+        class Editor:
+            def __init__(self, unity, where, slot):
+                self.slot, self.tree, self.timer = slot, crew.pool_paths(where, slot)[1], crew.no_timer
+
+            def prepare(self):
+                return None
+
+            def run_tests(self, groups):
+                runs.append(self.slot)
+                for who in [path.stem for path in crew.batch.batch_dir(Path(root), "running", self.slot).glob("*.json")]:
+                    during.pop(who, lambda: None)()
+                return [crew.batch.TestRow("T.One", "Passed", 0.1)]
+
+        def submit(who: str, minutes: str = "1") -> tuple[int, str]:
+            name = f"claude/{who}"
+            if not git(self.repo, "branch", "--list", name):
+                git(self.repo, "branch", name, "main")
+                tree = self.repo.parent / f"tree_{who}"
+                git(self.repo, "worktree", "add", "-q", str(tree), name)
+                (tree / f"새_{who}.txt").write_text(who, encoding="utf-8")
+                git(tree, "add", "-A")
+                git(tree, "commit", "-qm", who)
+            return run("pool", "submit", "--root", root, "--who", who, "--branch", name, "--wait-minutes", minutes, "--poll-seconds", "0.1")
+
+        here = os.getcwd()
+        os.chdir(self.repo)
+        try:
+            with mock.patch.object(crew, "UnityEditor", Editor), mock.patch.object(crew, "run_shine", lambda *_: ""), \
+                    mock.patch.object(crew.memory, "free_gb", lambda: free_gb):
+                yield argparse.Namespace(root=root, submit=submit, during=during, runs=runs, show=lambda: run("pool", "show", "--root", root)[1])
+        finally:
+            os.chdir(here)
+
+    def test_second_batch_starts_in_the_free_slot_while_one_runs(self) -> None:
+        with self.batches(minFreeMemoryGb=4) as pool:
+            seen = {}
+
+            def both_busy() -> None:
+                seen["c"] = pool.submit("c", "0.02")
+                seen["show"] = pool.show()
+
+            pool.during["b"] = both_busy
+            pool.during["a"] = lambda: seen.update(b=pool.submit("b"), after_b=pool.show())
+            code, out = pool.submit("a")
+            self.assertEqual((code, seen["b"][0]), (0, 0), out + seen["b"][1])
+            self.assertEqual(pool.runs, ["pool_a", "pool_b"], "a가 도는 동안 b가 다른 자리에서 시작해 먼저 끝남")
+            self.assertEqual(seen["c"][0], 2, "자리 수만큼만 돈다")
+            self.assertIn("[묶음 도는 중] pool_a(a), pool_b(b)", seen["show"])
+            self.assertIn("[다음 묶음] c", seen["show"])
+            self.assertIn("[묶음 도는 중] pool_a(a)\n", seen["after_b"], "b가 끝나도 도는 a는 그대로")
+            refs = {word for text in (out, seen["b"][1]) for word in text.split() if word.startswith("batch/")}
+            self.assertEqual(len(refs), 2, "같은 초에 끝나도 결과 분기가 섞이지 않음")
+            self.assertEqual(pool.submit("c")[0], 0)
+            self.assertNotIn("사용 중", pool.show())
+
+    def test_second_batch_waits_and_says_why_when_memory_is_short(self) -> None:
+        for editors, why in (({"minFreeMemoryGb": 4}, "남은 메모리 3.2GB < 설정 4GB"), ({}, "minFreeMemoryGb")):
+            with self.subTest(editors), self.batches(free_gb=3.2, **editors) as pool:
+                seen = {}
+                pool.during["a"] = lambda: seen.update(b=pool.submit("b", "0.02"), show=pool.show(), other=run("pool", "take", "--root", pool.root, "--who", "x"))
+                self.assertEqual(pool.submit("a")[0], 0, "첫 묶음은 메모리와 상관없이 돈다")
+                self.assertEqual((seen["b"][0], pool.runs), (2, ["pool_a"]))
+                line = next(line for line in seen["show"].splitlines() if line.startswith("[다음 묶음] b"))
+                self.assertIn(why, line)
+                self.assertEqual(seen["other"][0], 0, "기다리는 묶음이 빈 자리를 막지 않음")
+                self.assertEqual(pool.submit("b")[0], 0, "앞 묶음이 끝나면 돈다")
+            self.tearDown()
+            self.setUp()
+
+    def test_same_session_never_runs_twice_at_once(self) -> None:
+        with self.batches(minFreeMemoryGb=4) as pool:
+            seen = {}
+
+            def again() -> None:
+                git(self.repo.parent / "tree_a", "commit", "-q", "--allow-empty", "-m", "고침")
+                seen["again"] = pool.submit("a", "0.02")
+
+            pool.during["a"] = again
+            self.assertEqual(pool.submit("a")[0], 0)
+            self.assertEqual((seen["again"][0], pool.runs), (2, ["pool_a"]), "앞의 것이 끝난 뒤에 돈다")
+            self.assertEqual(pool.submit("a")[0], 0)
+
+    def test_batch_that_died_is_run_again_and_its_slot_is_returned(self) -> None:
+        with self.batches(minFreeMemoryGb=4) as pool:
+            sha = git(self.repo, "rev-parse", "main")
+            crew.batch.put(self.repo, crew.batch.Submission("dead", "main", sha))
+            crew.batch.collect(self.repo, "pool_a")
+            lock = crew.pool_paths(self.repo, "pool_a")[0]
+            lock.write_text(f"{crew.BATCH_WHO} {datetime.now().isoformat(timespec='seconds')}", encoding="utf-8")
+            self.assertEqual(pool.submit("a")[0], 0)
+            self.assertEqual(pool.runs, ["pool_a"], "죽은 묶음의 자리를 돌려받아 같이 돌린다")
+            self.assertEqual(crew.batch.take_result(self.repo, "dead", sha).status, "통과")
+
     def test_pool_size_comes_from_settings_and_setup_is_repeatable(self) -> None:
         root = str(self.repo)
         trees = self.repo / ".claude" / "worktrees"

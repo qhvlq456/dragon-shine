@@ -36,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import batch  # noqa: E402
 import dialog_guard  # noqa: E402
 import heavy  # noqa: E402
+import memory  # noqa: E402
 import pool_log  # noqa: E402
 import settings  # noqa: E402
 from shine_files import shared_root  # noqa: E402
@@ -651,6 +652,7 @@ def wait_for_slot(args: argparse.Namespace) -> int:
 
 # ---------- 묶음 검증 ----------
 BATCH_WHO = "batch"
+LOCK_GAP_SECONDS = 60
 BAKE_TIMEOUT_SECONDS = 900
 BATCH_TESTS = Path(__file__).resolve().parent / "unity" / "BatchTests.cs"
 SYNC_TESTS = True
@@ -804,33 +806,67 @@ def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str) -> str |
     return None
 
 
-def lead_batch(root: Path, args: argparse.Namespace, base: str, config: dict) -> None:
-    """자리가 나면 그때까지 올라온 것을 한 묶음으로 돌린다. 못 잡으면 그냥 돌아온다(부른 쪽이 다시 부름)."""
+def why_not_together(root: Path) -> str:
+    """묶음이 이미 돌 때 하나 더 시작하지 않을 이유. 도는 묶음이 없거나 메모리가 넉넉하면 빈 글."""
+    if not batch.running(root):
+        return ""
+    try:
+        need = settings.count(root, "editors", "minFreeMemoryGb")
+    except settings.SettingError as error:
+        return str(error)
+    free = memory.free_gb()
+    if free is None:
+        return "이 운영체제에서는 남은 메모리를 알 수 없음"
+    return f"남은 메모리 {free:.1f}GB < 설정 {need}GB" if free < need else ""
+
+
+def open_batch(root: Path, args: argparse.Namespace, base: str) -> str:
+    """내가 올린 것을 돌릴 자리를 잡는다. 못 잡으면 빈 글. 진행자 잠금을 쥐고 부른다."""
+    batch.recover(root)
+    for slot in held_slots(root):
+        if read_lock(pool_paths(root, slot)[0])[0] == BATCH_WHO and not batch.alive(root, slot):
+            say(f"[묶음] {slot}: 돌리던 프로그램이 죽어 자리를 돌려받음")
+            free_slot(root, slot)
+    if batch.file_of(args.who) not in [path.name for path in batch.ready(root)]:
+        return ""
+    if why_not_together(root):
+        leave_queue(root, BATCH_WHO)  # 줄 앞에 선 채 쉬면 빈 자리를 아무도 못 잡는다
+        return ""
     git(root, "fetch", "-q", "origin")
-    take = argparse.Namespace(**{**vars(args), "action": "take", "who": BATCH_WHO, "branch": base, "first": False})
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer):
-        taken = cmd_pool(take) == 0
-    if not taken:
-        if "[실패]" in buffer.getvalue():
-            say(buffer.getvalue().strip())
-        return
-    slot = next(s for s in held_slots(root) if read_lock(pool_paths(root, s)[0])[0] == BATCH_WHO)
-    subs, results = batch.collect(root), {}
-    try:
-        say(f"[묶음] {slot}에서 {len(subs)}개 시작: {', '.join(s.who for s in subs)}")
-        sys.stdout.flush()
-        editor = UnityEditor(shutil.which("unity") or "unity", root, slot)
-        results = batch.run_batch(root, editor.tree, base, subs, editor, config, editor.timer, say)
-    except Exception as error:  # 한 묶음이 깨져도 자리와 올린 세션을 붙잡아 두지 않는다
-        say(f"[실패] 묶음이 멈춤: {error}")
-        results = {s.who: batch.Outcome("오류", f"묶음이 멈춤: {error}") for s in subs}
-    finally:
-        for sub in subs:
-            batch.finish(root, sub, results.get(sub.who) or batch.Outcome("오류", "결과가 없음"))
-        with contextlib.redirect_stdout(io.StringIO()):
-            cmd_pool(argparse.Namespace(**{**vars(args), "action": "free", "who": BATCH_WHO}))
+        slot = take_pool(root, argparse.Namespace(**{**vars(args), "who": BATCH_WHO, "branch": base, "first": False}))[1]
+    if "[실패]" in buffer.getvalue():
+        say(buffer.getvalue().strip())
+    return slot
+
+
+def lead_batch(root: Path, args: argparse.Namespace, base: str, config: dict) -> bool:
+    """빈 자리가 있으면 그때까지 올라온 것을 한 묶음으로 돌린다. 돌렸는지 돌려준다(못 돌렸으면 부른 쪽이 다시 부름)."""
+    with contextlib.ExitStack() as held:
+        with batch.hold(batch.leader_lock(root)) as leading:
+            slot = open_batch(root, args, base) if leading else ""
+            if not slot:
+                return False
+            # 앞 묶음은 자리를 푼 뒤에 이 잠금을 놓는다. 그 틈만 기다린다.
+            if not held.enter_context(batch.hold(batch.run_lock(root, slot), wait=LOCK_GAP_SECONDS)):
+                raise RuntimeError(f"{slot}을 잡았는데 앞 묶음이 아직 돌고 있음")
+            subs, results = batch.collect(root, slot), {}
+        try:
+            say(f"[묶음] {slot}에서 {len(subs)}개 시작: {', '.join(s.who for s in subs)}")
+            sys.stdout.flush()
+            editor = UnityEditor(shutil.which("unity") or "unity", root, slot)
+            results = batch.run_batch(root, editor.tree, base, subs, editor, config, editor.timer, say)
+        except Exception as error:  # 한 묶음이 깨져도 자리와 올린 세션을 붙잡아 두지 않는다
+            say(f"[실패] 묶음이 멈춤: {error}")
+            results = {s.who: batch.Outcome("오류", f"묶음이 멈춤: {error}") for s in subs}
+        finally:
+            for sub in subs:
+                batch.finish(root, slot, sub, results.get(sub.who) or batch.Outcome("오류", "결과가 없음"))
+            with contextlib.redirect_stdout(io.StringIO()):
+                cmd_pool(argparse.Namespace(**{**vars(args), "action": "free", "who": BATCH_WHO, "slots": slot}))
     announce(root, "묶음 검증 끝: " + ", ".join(f"{who} {outcome.status}" for who, outcome in results.items()))
+    return True
 
 
 def cmd_submit(root: Path, args: argparse.Namespace) -> int:
@@ -868,28 +904,15 @@ def cmd_submit(root: Path, args: argparse.Namespace) -> int:
 
 
 def wait_result(root: Path, args: argparse.Namespace, sha: str, base: str, config: dict) -> batch.Outcome | None:
-    """결과를 기다린다. 진행자가 없으면 내가 진행자가 되어 묶음을 돌린다."""
+    """결과를 기다린다. 내 것이 아직 안 돌고 빈 자리가 있으면 내가 묶음을 돌린다."""
     deadline = time.monotonic() + args.wait_minutes * 60
-    leader = batch.Leader(root)
-    leading = False
-    try:
-        while time.monotonic() < deadline:
-            done = batch.take_result(root, args.who, sha)
-            if done:
-                return done
-            warn_long_holds(root)
-            if not leading:
-                leading = leader.acquire()
-                if leading:
-                    batch.recover(root)
-            if leading:
-                lead_batch(root, args, base, config)
-                if batch.batch_dir(root, "done", batch.file_of(args.who)).exists():
-                    continue
+    while time.monotonic() < deadline:
+        done = batch.take_result(root, args.who, sha)
+        if done:
+            return done
+        warn_long_holds(root)
+        if not lead_batch(root, args, base, config):
             time.sleep(args.poll_seconds)
-    finally:
-        if leading:
-            leader.release()
     return None
 
 
@@ -953,10 +976,11 @@ def show_pool(root: Path, args: argparse.Namespace) -> int:
         outside = "설정 밖, 남은 자리 — " if slot in leftovers else ""
         say(f"[풀] {slot}: {outside}{slot_state(root, slot)} | {head}")
     say("[대기 줄] " + (" → ".join(w for w, _ in read_queue(root)) or "없음"))
-    for title, where in (("묶음 도는 중", "running"), ("다음 묶음", "inbox")):
-        names = [path.stem for path in batch.batch_dir(root, where).glob("*.json")]
-        if names:
-            say(f"[{title}] {', '.join(names)}")
+    if now := batch.running(root):
+        say("[묶음 도는 중] " + ", ".join(f"{slot}({', '.join(names)})" for slot, names in now.items()))
+    if names := [path.stem for path in batch.batch_dir(root, "inbox").glob("*.json")]:
+        reason = why_not_together(root)
+        say(f"[다음 묶음] {', '.join(names)}" + (f" | 동시에 시작하지 않음: {reason}" if reason else ""))
     say(heavy.describe())
     return 0
 
@@ -1021,9 +1045,15 @@ def cmd_pool(args: argparse.Namespace) -> int:
                 return 0
         say(f"[풀] {args.who}가 잡은 자리가 없습니다")
         return 0
-    # take: 이미 잡은 자리가 있으면 줄에 서지 않고 그 자리를 쓴다(잊고 줄 서면 자리가 논다, 2026-12-12 main)
+    return take_pool(root, args)[0]
+
+
+def take_pool(root: Path, args: argparse.Namespace) -> tuple[int, str]:
+    """자리를 잡는다. (종료 코드, 잡은 자리)"""
+    # 이미 잡은 자리가 있으면 줄에 서지 않고 그 자리를 쓴다(잊고 줄 서면 자리가 논다, 2026-12-12 main).
+    # 묶음은 여럿이 같은 이름으로 동시에 돌므로 늘 새 자리를 잡는다.
     given = split_names(args.slots)
-    for slot in held_slots(root):
+    for slot in held_slots(root) if args.who != BATCH_WHO else []:
         lock, tree = pool_paths(root, slot)
         if (slot in given if given else slot != MAIN_SLOT) and read_lock(lock)[0] == args.who:
             leave_queue(root, args.who)
@@ -1031,14 +1061,14 @@ def cmd_pool(args: argparse.Namespace) -> int:
                 blocked = blank_editor_scene(tree)
                 if blocked:
                     say(f"[실패] {args.branch}를 꺼내지 않음: {blocked}")
-                    return 1
+                    return 1, ""
                 wrong = check_out(tree, args.branch)
                 if wrong:
                     say(f"[실패] {wrong}")
-                    return 1
+                    return 1, ""
                 lock.with_suffix(".branch").write_text(args.branch, encoding="utf-8")
             say(f"[풀] {args.who}는 이미 {slot}을 잡고 있습니다. 거기서 테스트: {tree} (끝나면 crew.py pool free --who {args.who})")
-            return 0
+            return 0, slot
     slots = wanted_slots(root, args)
     # take: 줄 앞사람이 먼저
     # 대기 줄은 공용 자리를 기다리는 줄. 메인 자리만 기다리는 이름이 줄에 있으면 빈 풀 자리를 아무도 못 잡는다.
@@ -1051,28 +1081,28 @@ def cmd_pool(args: argparse.Namespace) -> int:
     if waiting and waiting[0] != args.who and not main_only:
         place = join_queue(root, args.who)
         say(f"[대기] 앞에 {waiting[0]}가 있습니다. {args.who}는 {place}번째. 코드·문서를 쓰다가 몇 분 뒤 다시 take")
-        return 1
+        return 1, ""
     for slot in slots:
         reason = take_slot(root, slot, args.who, args.branch)
         if reason == "":
             continue
         if reason:
             say(f"[실패] {reason}")
-            return 1
+            return 1, ""
         leave_queue(root, args.who)
         _, tree = pool_paths(root, slot)
         say(f"[풀] {args.who}가 {slot}을 잡음")
         say("시험만 할 거면 자리를 풀고 pool submit(묶음 검증). 직접 잡는 것은 캡처·플레이 확인·측정만")
         say(f"테스트는 열린 에디터에 보낸다(unity test 일괄 실행은 열린 에디터와 충돌): {tree} (끝나면 crew.py pool free --who {args.who})")
         announce(root, f"풀 {slot}: {args.who} 사용 시작" + (f"({args.branch})" if args.branch else ""))
-        return 0
+        return 0, slot
     reason = why_waiting(root, slots, args.who)
     if main_only:
         say(f"[대기] {reason}. 메인 자리는 줄이 없으니 pool wait로 기다릴 것")
-        return 1
+        return 1, ""
     place = join_queue(root, args.who)
     say(f"[대기] 빈 자리가 없습니다({reason}). {args.who}는 대기 줄 {place}번째. 에디터를 새로 켜지 말고 코드·문서를 쓰다가 몇 분 뒤 다시 take")
-    return 1
+    return 1, ""
 
 
 def classify(dirty: int, ahead: int | None, editor_open: bool) -> str:

@@ -247,35 +247,39 @@ class InboxTests(unittest.TestCase):
         batch.put(self.root, self.sub("a", "1"))
         batch.put(self.root, self.sub("b"))
         batch.put(self.root, self.sub("a", "2"))
-        self.assertEqual(sorted((s.who, s.sha) for s in batch.collect(self.root)), [("a", "2"), ("b", "1")])
-        self.assertEqual(batch.collect(self.root), [])
+        self.assertEqual(sorted((s.who, s.sha) for s in batch.collect(self.root, "pool_a")), [("a", "2"), ("b", "1")])
+        self.assertEqual(batch.collect(self.root, "pool_a"), [])
 
     def test_unfinished_batch_goes_back_to_the_inbox(self) -> None:
         batch.put(self.root, self.sub("a"))
-        batch.collect(self.root)
+        batch.collect(self.root, "pool_a")
         batch.recover(self.root)
-        self.assertEqual([s.who for s in batch.collect(self.root)], ["a"])
+        self.assertEqual([s.who for s in batch.collect(self.root, "pool_a")], ["a"])
 
     def test_result_is_read_once_and_only_for_the_same_commit(self) -> None:
         batch.put(self.root, self.sub("a", "1"))
-        batch.finish(self.root, batch.Submission(who="a", branch="a", sha="0"), batch.Outcome("통과"))
+        batch.finish(self.root, "pool_a", batch.Submission(who="a", branch="a", sha="0"), batch.Outcome("통과"))
         self.assertIsNone(batch.take_result(self.root, "a", "1"), "앞서 올린 커밋의 결과는 내 것이 아님")
-        batch.collect(self.root)
-        batch.finish(self.root, self.sub("a", "1"), batch.Outcome("실패", failures=[("T.X", "터짐")]))
+        batch.collect(self.root, "pool_a")
+        batch.finish(self.root, "pool_a", self.sub("a", "1"), batch.Outcome("실패", failures=[("T.X", "터짐")]))
         self.assertEqual(batch.take_result(self.root, "a", "1").failures, [("T.X", "터짐")])
         self.assertIsNone(batch.take_result(self.root, "a", "1"))
 
-    def test_only_one_leader_until_it_stops_beating(self) -> None:
-        first = batch.Leader(self.root)
-        self.assertTrue(first.acquire())
-        self.assertFalse(batch.Leader(self.root).acquire())
-        first.stop_beating()
-        old = time.time() - batch.LEADER_STALE_SECONDS - 5
-        os.utime(first.path, (old, old))
-        second = batch.Leader(self.root)
-        self.assertTrue(second.acquire(), "멈춘 진행자는 넘겨받음")
-        second.release()
-        self.assertFalse(second.path.exists())
+    def test_hold_is_exclusive_and_ends_with_the_process(self) -> None:
+        path = batch.run_lock(self.root, "pool_a")
+        code = ("import sys, pathlib; sys.path.insert(0, sys.argv[1]); import batch\n"
+                "with batch.hold(pathlib.Path(sys.argv[2])) as mine: print(mine, flush=True); sys.stdin.read()")
+        other = subprocess.Popen([sys.executable, "-c", code, str(SKILL / "scripts"), str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(other.stdout.readline().strip(), "True")
+            self.assertTrue(batch.alive(self.root, "pool_a"))
+            with batch.hold(path) as mine:
+                self.assertFalse(mine)
+        finally:
+            other.kill()
+            other.communicate()
+        with batch.hold(path, wait=10) as mine:
+            self.assertTrue(mine, "죽은 프로그램의 잠금은 저절로 풀림")
 
 
 class TimingTests(unittest.TestCase):
