@@ -270,13 +270,18 @@ class Batch:
         self.note.append(f"생성물 {len(paths)}개 포함")
 
     def build(self, subs: list[Submission]) -> str | None:
-        """합친 코드를 에디터에 올리고 필요하면 굽는다. 실패면 이유."""
+        """합친 코드를 에디터에 올리고 필요하면 굽고, 시험 직전에 돌릴 코드를 돌린다. 실패면 이유."""
         problem = self.editor.prepare()
         if problem:
             return problem
         baked = any(s.bake for s in subs) and bool(self.config.get("bake"))
         if baked:
             problem = self.editor.bake(self.config["bake"])
+            if problem:
+                return problem
+        before = self.config.get("beforeTests")
+        if before:  # 굽지 않는 묶음도 시험 직전에 한 번(예: 캐시에서 온 낡은 생성물 맞추기)
+            problem = self.editor.bake(before)
             if problem:
                 return problem
         self.commit_generated(baked)

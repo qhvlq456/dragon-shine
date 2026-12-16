@@ -100,6 +100,18 @@ class BatchTests(unittest.TestCase):
         self.assertIn("Assets/B.cs.meta", files)
         self.assertEqual(out["a"].ref, out["b"].ref)
 
+    def test_before_tests_codes_run_after_bake_even_without_bake(self) -> None:
+        config = {**self.CONFIG, "beforeTests": ["맞추기"]}
+        for name, bake, expected in (("a", False, [["맞추기"]]), ("b", True, [["굽기"], ["맞추기"]])):
+            editor = FakeEditor(self.tree, {"T.One": lambda tree: None})
+            ran, plain = [], editor.bake
+            editor.bake = lambda codes: ran.append(codes) or plain(codes)
+            subs = [self.branch(name, f"{name.upper()}.cs", name, bake=bake)]
+            out = batch.run_batch(self.repo, self.tree, "main", subs, editor, config)
+            self.assertEqual(out[name].status, "통과")
+            self.assertEqual(ran, expected)
+            self.assertEqual(editor.calls[-1], "full", "맞춘 뒤에 시험")
+
     def test_bake_runs_once_and_ignored_files_stay_out(self) -> None:
         subs = [self.branch("a", "A.cs", "a", bake=True), self.branch("b", "B.cs", "b", bake=True)]
         out = self.run_batch(subs, {"T.One": lambda tree: None})
