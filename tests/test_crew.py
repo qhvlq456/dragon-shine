@@ -36,6 +36,16 @@ def git(cwd: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
+class ImportTests(unittest.TestCase):
+    def test_every_script_imports_on_its_own(self) -> None:
+        """서로 물려 부르면 먼저 부른 순서에 따라 떨어진다. 하나씩 새로 띄워 확인한다."""
+        scripts = Path(crew.__file__).resolve().parent
+        for module in sorted(path.stem for path in scripts.glob("*.py")):
+            with self.subTest(module):
+                done = subprocess.run([sys.executable, "-c", f"import {module}"], cwd=scripts, capture_output=True, text=True, encoding="utf-8", errors="replace")
+                self.assertEqual(done.returncode, 0, done.stderr)
+
+
 class NameTests(unittest.TestCase):
     def test_one_english_word_passes(self) -> None:
         self.assertEqual(run("name-check", "growth")[0], 0)
@@ -332,6 +342,29 @@ class PoolTests(WorktreeTests):
             run("pool", "leave", "--root", root, "--who", f"s{size}")
             for i in range(size):
                 self.assertEqual(run("pool", "free", "--root", root, "--who", f"s{i}")[0], 0)
+
+    def test_slot_without_folder_is_shown_as_not_made_and_never_made_by_taking(self) -> None:
+        root = self.make_slots()
+        self.setting(editors={"pool": 3})
+        missing = self.repo / ".claude" / "worktrees" / "pool_c"
+        line = next(l for l in run("pool", "show", "--root", root)[1].splitlines() if l.startswith("[풀] pool_c"))
+        self.assertIn("아직 안 만듦", line)
+        self.assertNotIn("비어 있음", line)
+        real, asked = subprocess.run, []
+
+        def watched(command, *args, **options):
+            asked.append([str(part) for part in command])
+            return real(command, *args, **options)
+
+        with mock.patch.object(subprocess, "run", watched):
+            taken = [run("pool", "take", "--root", root, "--who", who)[0] for who in "abc"]
+            code, out = run("pool", "wait", "--root", root, "--who", "c", "--wait-minutes", "0", "--poll-seconds", "0")
+        self.assertEqual(taken, [0, 0, 1], "폴더가 없는 자리는 건너뛴다")
+        self.assertEqual(code, 2, out)
+        self.assertIn("pool_c 아직 안 만듦", out)
+        self.assertFalse(missing.exists())
+        self.assertFalse(crew.pool_paths(self.repo, "pool_c")[0].exists(), "잠금도 남기지 않는다")
+        self.assertEqual([c for c in asked if "open" in c or c[1:3] == ["worktree", "add"]], [], "폴더를 만들거나 에디터를 켜지 않는다")
 
     def test_shrinking_keeps_the_holder_but_gives_the_slot_to_no_one_new(self) -> None:
         root = self.make_slots()

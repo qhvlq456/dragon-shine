@@ -750,7 +750,12 @@ def tree_of(cwd: Path, branch: str) -> Path:
 
 
 def heavy_limit(root: Path) -> heavy.Limit:
-    return heavy.Limit(settings.count(root, "heavy", "slots"), settings.count(root, "heavy", "threads"))
+    limit = heavy.Limit(settings.count(root, "heavy", "slots"), settings.count(root, "heavy", "threads"))
+    available = heavy.my_threads().bit_count()
+    if limit.slots * limit.threads > available:
+        raise settings.SettingError(f"무거운 시험 {limit.slots}개 × 스레드 {limit.threads}개가 이 컴퓨터의 스레드 {available}개보다 많음. "
+                                    'shine.config.json의 "heavy" 칸에서 slots나 threads를 줄일 것')
+    return limit
 
 
 def cmd_heavy(args: argparse.Namespace) -> int:
@@ -906,7 +911,7 @@ def why_waiting(root: Path, slots: list[str], who: str) -> str:
     for slot in slots:
         lock, tree = pool_paths(root, slot)
         if not tree.exists():
-            reasons.append(f"{slot} 워크트리 없음")
+            reasons.append(f"{slot} 아직 안 만듦")
         elif lock.exists():
             reasons.append(f"{slot} 사용 중({read_lock(lock)[0]})")
         elif slot == MAIN_SLOT and (changed := tracked_changes(tree)):
@@ -929,9 +934,11 @@ def slot_state(root: Path, slot: str) -> str:
         if who in waiting:
             state += " ⚠ 자리를 잡은 채 줄에도 서 있음(잊은 자리)"
         return state
+    if not tree.exists():
+        return "아직 안 만듦(잡을 수 없음)"
     if slot != MAIN_SLOT:
         return "비어 있음"
-    if tree.exists() and tracked_changes(tree):
+    if tracked_changes(tree):
         return "메인 작업 중(바뀐 파일 있음)"
     return ("비어 있음 ⚠ 놀고 있음 — 메인 세션이 통합 분기 검증에 쓸 것(--who main --slots main)"
             + (", 대기 줄이 있으니 지금" if waiting else ""))
@@ -942,7 +949,7 @@ def show_pool(root: Path, args: argparse.Namespace) -> int:
     leftovers = [] if args.slots else leftover_slots(root, slots)
     for slot in (*slots, *leftovers, MAIN_SLOT):
         tree = pool_paths(root, slot)[1]
-        head = git(tree, "log", "-1", "--format=%h %s").stdout.strip() if tree.exists() else "워크트리 없음 — pool setup으로 만들 것"
+        head = git(tree, "log", "-1", "--format=%h %s").stdout.strip() if tree.exists() else "pool setup으로 만들 것"
         outside = "설정 밖, 남은 자리 — " if slot in leftovers else ""
         say(f"[풀] {slot}: {outside}{slot_state(root, slot)} | {head}")
     say("[대기 줄] " + (" → ".join(w for w, _ in read_queue(root)) or "없음"))

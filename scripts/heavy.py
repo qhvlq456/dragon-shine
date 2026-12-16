@@ -19,7 +19,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO, Callable, Iterator
 
-from settings import SettingError
 from shine_files import locked, try_lock
 
 FOLDER_ENV = "DRAGON_SHINE_HEAVY_DIR"  # 시험에서 진짜 줄과 섞이지 않게 바꾸는 자리
@@ -155,9 +154,6 @@ def seat(who: str, what: str, limit: Callable[[], Limit], say: Callable[[str], N
         yield Seat(outer, 0, my_threads())
         return
     wanted, mine = limit(), my_threads()
-    if wanted.slots * wanted.threads > mine.bit_count():
-        raise SettingError(f"무거운 시험 {wanted.slots}개 × 스레드 {wanted.threads}개가 이 컴퓨터의 스레드 {mine.bit_count()}개보다 많음. "
-                         'shine.config.json의 "heavy" 칸에서 slots나 threads를 줄일 것')
     ticket = Ticket(QUEUE, who, what, wanted.slots)
     try:
         begun, told = time.monotonic(), ""
