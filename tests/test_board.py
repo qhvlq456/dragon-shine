@@ -290,5 +290,15 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(self.run_shine("check")[0], 0, "문서에 남은 옛 항목은 읽지 않음")
 
 
+    def test_show_opens_the_board_even_when_an_earlier_milestone_waits_for_the_user(self) -> None:
+        roadmap = self.root / "docs" / "ROADMAP.md"
+        row = next(line for line in roadmap.read_text(encoding="utf-8").splitlines() if line.startswith("| M1 "))
+        waiting = row.replace("M1", "M0", 1).split("|")
+        waiting[2] = " ⏳ 사용자 시험 대기 "
+        self.write("docs/ROADMAP.md", roadmap.read_text(encoding="utf-8").replace(row, "|".join(waiting) + "\n" + row))
+        self.ok("add", "화면", "창", "현황판에 있는 일")
+        self.assertIn("현황판에 있는 일", self.run_shine("show")[1])
+
+
 if __name__ == "__main__":
     unittest.main()

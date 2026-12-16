@@ -26,7 +26,7 @@ const BOARD = {
 
 const FILES: Record<string, string> = {
   '/game/shine.config.json': '{"project":"테스트 게임"}',
-  '/game/docs/ROADMAP.md': '| M1 | ▶ 진행 중 | 주제 | `docs/milestones/M1.md` |\n',
+  '/game/docs/ROADMAP.md': '| M0 | ⏳ 사용자 시험 대기 | 앞 일 | 없음 |\n| M1 | ▶ 진행 중 | 주제 | `docs/milestones/M1.md` |\n',
   '/game/docs/milestones/M1.md': '- **한 줄 개념**: 개념\n\n## Phase 1 — 옛 단계\n- ⬜ 문서에 남은 옛 항목 — 왜: 이유\n',
   '/game/.shine/board.json': JSON.stringify(BOARD),
 }

@@ -154,6 +154,11 @@ class Plan:
         return shared_root(self.root) / self.config["status"]
 
     def active(self) -> Milestone | None:
+        # 현황판이 열려 있으면 그 마일스톤이다. 앞 마일스톤이 "⏳ 사용자 시험 대기"로 남아 있어도 가려지지 않는다.
+        opened = board.read(shared_root(self.root))
+        for m in self.milestones:
+            if opened and m.id == opened["milestone"]:
+                return m
         for m in self.milestones:
             if "진행" in m.status or "⏳" in m.status:
                 return m

@@ -297,7 +297,7 @@ async function load($: EngineInterface): Promise<void> {
   await update($, view, () => ({
     project: config.project,
     milestones,
-    activeId: pickActive(milestones)?.id ?? '',
+    activeId: (milestones.find(m => m.id === board?.milestone) ?? pickActive(milestones))?.id ?? '', // 앞 마일스톤이 ⏳ 대기로 남아 있어도 현황판부터
     docs,
     later,
     status,
