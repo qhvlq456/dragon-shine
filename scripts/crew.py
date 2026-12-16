@@ -5,7 +5,9 @@ lock take|free|show      에디터 하나를 여러 세션이 차례로 쓰기
 worktree check 폴더      세션을 닫기 전 점검(커밋 안 한 변경, 앞선 커밋)
 worktree rename 폴더 역할 브랜치 이름 바꾸기 + 폴더 옮기기(커밋 유지)
 pool submit              시험은 이걸로: 분기를 올려 두면 다른 분기와 한 묶음으로 합쳐 에디터 한 번으로 시험하고 결과를 준다(batch.py)
-pool take|free|show|leave 자리 직접 잡기(캡처·플레이 확인·측정만). 없으면 대기 줄, 잡고 풀 때 패널 기록
+pool take|free|show|leave 자리 직접 잡기(캡처·플레이 확인·측정만). 없으면 대기 줄, 잡고 풀 때 패널 기록. 임대가 끝나면 남이 거둘 수 있다(lease.py)
+pool test                잡은 자리에서 시험하고 저절로 푼다(--keep이면 안 풂)
+pool keep                도구 밖에서 오래 쓸 때 임대를 늘리고 이유를 남김
 pool setup               설정(editors.pool)보다 모자란 자리의 워크트리만 만들고 에디터 켜는 명령을 안내
 heavy -- 명령            무거운 시험을 컴퓨터 전체에서 설정(heavy.slots)만큼만, 스레드·우선순위를 눌러 돌림(heavy.py)
 pool stats               단계별로 걸린 시간의 하루 합(pool_log.py)
@@ -20,6 +22,7 @@ import argparse
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -31,15 +34,17 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import batch  # noqa: E402
 import dialog_guard  # noqa: E402
 import heavy  # noqa: E402
+import lease  # noqa: E402
 import memory  # noqa: E402
 import pool_log  # noqa: E402
 import settings  # noqa: E402
-from shine_files import shared_root  # noqa: E402
+import shine_files  # noqa: E402
 
 NAME_RULE = re.compile(r"^[a-z]+(_[a-z]+)?$")
 STALE_MINUTES = 30
@@ -86,7 +91,7 @@ def read_lock(path: Path) -> tuple[str, datetime | None]:
 def age_minutes(when: datetime | None) -> float | None:
     if when is None:
         return None
-    return (datetime.now() - when).total_seconds() / 60
+    return (lease.now() - when).total_seconds() / 60
 
 
 def cmd_lock(args: argparse.Namespace) -> int:
@@ -251,7 +256,7 @@ def read_queue(root: Path) -> list[tuple[str, datetime | None]]:
 def write_queue(root: Path, entries: list[tuple[str, datetime | None]]) -> None:
     path = queue_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [f"{who} {(when or datetime.now()).isoformat(timespec='seconds')}" for who, when in entries]
+    lines = [f"{who} {(when or lease.now()).isoformat(timespec='seconds')}" for who, when in entries]
     path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
 
 
@@ -259,7 +264,7 @@ def join_queue(root: Path, who: str, first: bool = False) -> int:
     """줄에 서거나(이미 있으면 시간만 새로) 몇 번째인지 돌려준다(1부터). first = 맨 앞(사용자 확인처럼 급한 일, 메인만)."""
     entries = [(w, t) for w, t in read_queue(root) if w != who]
     old = [w for w, _ in read_queue(root)]
-    now = datetime.now()
+    now = lease.now()
     if first:
         entries.insert(0, (who, now))
     elif who in old:
@@ -317,14 +322,35 @@ def take_slot(root: Path, slot: str, who: str, branch: str | None) -> str | None
         return ""
     if slot == MAIN_SLOT and tracked_changes(tree):
         return ""
+    length = lease.minutes(root)
     lock.parent.mkdir(parents=True, exist_ok=True)
     try:
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
         return ""
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(f"{who} {datetime.now().isoformat(timespec='seconds')}")
+        handle.write(f"{who} {lease.now().isoformat(timespec='seconds')}")
     dialog_guard.start_background()
+    if not has_lease(slot, who):
+        return fill_slot(root, slot, branch)
+    with lease.using(lock, USE_WAIT_SECONDS):  # 꺼내는 동안은 거두지 못하게
+        lease.write(lock, length)
+        problem = fill_slot(root, slot, branch)
+        if problem is None:
+            lease.write(lock, length)
+    return problem
+
+
+def drop_lock(lock: Path) -> None:
+    """잠금과 거기 딸린 표시를 지운다. 잠금이 맨 나중이라 다음 사람의 표시를 지우지 않는다."""
+    for mark in (".branch", ".warned", ".home", ".lease"):
+        shine_files.remove(lock.with_suffix(mark))
+    shine_files.remove(lock)
+
+
+def fill_slot(root: Path, slot: str, branch: str | None) -> str | None:
+    """방금 잡은 자리에 브랜치를 꺼낸다. 못 꺼내면 자리를 놓고 이유."""
+    lock, tree = pool_paths(root, slot)
     if not branch:
         return None
     if slot == MAIN_SLOT:
@@ -335,19 +361,17 @@ def take_slot(root: Path, slot: str, who: str, branch: str | None) -> str | None
         git(tree, "clean", "-qfd", "-e", "Library", "-e", "Temp", "-e", "Logs", "-e", "UserSettings")
     blocked = blank_editor_scene(tree)
     if blocked:
-        lock.unlink()
-        lock.with_suffix(".home").unlink(missing_ok=True)
+        drop_lock(lock)
         return f"{branch}를 꺼내지 않음: {blocked}"
     wrong = check_out(tree, branch)
     if wrong:
-        lock.unlink()
-        lock.with_suffix(".home").unlink(missing_ok=True)
+        drop_lock(lock)
         return wrong
     lock.with_suffix(".branch").write_text(branch, encoding="utf-8")
     return None
 
 
-LONG_HOLD_MINUTES = 20  # 테스트 한 번(새로 고침·EditMode·씬)이 보통 10~15분
+USE_WAIT_SECONDS = 10  # 다른 명령이 자리를 잠깐 보는 동안 기다릴 시간
 
 TEST_TIMEOUT_SECONDS = 3600
 
@@ -356,14 +380,15 @@ BLANK_SCENE = ("UnityEditor.SceneManagement.EditorSceneManager.NewScene("
 
 
 def warn_long_holds(root: Path) -> None:
-    """오래 잡힌 자리를 패널 기록에 한 번만 알린다(줄에서 기다리는 쪽이 대신 본다)."""
+    """임대가 없는 자리(메인, 옛 도구로 잡은 자리)를 오래 잡고 있으면 패널 기록에 한 번만 알린다(줄에서 기다리는 쪽이 대신 본다)."""
+    limit = lease.minutes(root)
     for lock in root.joinpath(*POOL_DIR).glob("*.lock"):
         who, when = read_lock(lock)
         age, told = age_minutes(when), lock.with_suffix(".warned")
-        if who == BATCH_WHO or age is None or age < LONG_HOLD_MINUTES or (told.exists() and told.read_text(encoding="utf-8") == str(when)):
+        if who == BATCH_WHO or lease.read(lock) or age is None or age < limit or (told.exists() and told.read_text(encoding="utf-8") == str(when)):
             continue
         told.write_text(str(when), encoding="utf-8")
-        announce(root, f"⚠ 풀 {lock.stem}: {who}가 {age:.0f}분째 잡고 있음(제한 {LONG_HOLD_MINUTES}분). 바로 free하고, 시험은 pool submit으로")
+        announce(root, f"⚠ 풀 {lock.stem}: {who}가 {age:.0f}분째 잡고 있음(제한 {limit}분). 바로 free하고, 시험은 pool submit으로")
 
 
 def open_blank_scene(unity: str, tree: Path) -> str | None:
@@ -389,15 +414,48 @@ def blank_editor_scene(tree: Path) -> str | None:
     unity = shutil.which("unity")
     if not unity:
         return None
+    opened = editor_open(unity, tree)
+    if opened is None:
+        return "unity status가 답하지 않음"
+    return open_blank_scene(unity, tree) if opened else None
+
+
+def editor_open(unity: str, tree: Path) -> bool | None:
+    """그 폴더의 에디터가 켜져 있는가. 답이 없으면 None."""
     try:
         listing = subprocess.run([unity, "status"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180).stdout
     except (subprocess.TimeoutExpired, OSError):
-        return "unity status가 답하지 않음"
-    here = os.path.normcase(os.path.normpath(str(tree)))
-    if not any(os.path.normcase(os.path.normpath(line.split("\t")[2])) == here
-               for line in listing.splitlines() if line.count("\t") >= 3):
         return None
-    return open_blank_scene(unity, tree)
+    here = os.path.normcase(os.path.normpath(str(tree)))
+    return any(os.path.normcase(os.path.normpath(line.split("\t")[2])) == here
+               for line in listing.splitlines() if line.count("\t") >= 3)
+
+
+def editor_busy(tree: Path) -> str:
+    """그 폴더의 에디터가 플레이·컴파일·시험 중이면 이유, 쉬고 있거나 꺼져 있으면 빈 글. 모르면 바쁜 것으로 본다."""
+    unity = shutil.which("unity")
+    if not unity:
+        return ""
+    opened = editor_open(unity, tree)
+    if not opened:
+        return "unity status가 답하지 않음" if opened is None else ""
+
+    def ask(*args: str) -> str:
+        try:
+            return subprocess.run([unity, "command", *args, "--project-path", str(tree)], capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=120).stdout
+        except (subprocess.TimeoutExpired, OSError):
+            return ""
+
+    state = ask("editor", "status", "--format", "json")
+    play = re.search(r'"playMode"\s*:\s*"(\w+)"', state)
+    if not play:
+        return "에디터가 상태를 답하지 않음(확인 창이 떠 있는지 볼 것)"
+    if play.group(1) != "stopped":
+        return "에디터가 플레이 중"
+    if re.search(r'"(compiling|domainReloadInProgress)"\s*:\s*true', state):
+        return "에디터가 컴파일·가져오기 중"
+    return "에디터가 시험 중" if test_running(ask("test", "status")) else ""
 
 
 def free_slot(root: Path, slot: str) -> str | None:
@@ -418,11 +476,133 @@ def free_slot(root: Path, slot: str) -> str | None:
         home_file.unlink()
     who, when = read_lock(lock)
     if when:
-        pool_log.record(root, slot, who, pool_log.HOLD, (datetime.now() - when).total_seconds())
-    lock.unlink()
-    for mark in (".branch", ".warned"):
-        lock.with_suffix(mark).unlink(missing_ok=True)
+        pool_log.record(root, slot, who, pool_log.HOLD, (lease.now() - when).total_seconds())
+    drop_lock(lock)
     return None
+
+
+# ---------- 임대 ----------
+def has_lease(slot: str, who: str) -> bool:
+    """임대가 끝나면 거둘 수 있는 자리인가. 메인 자리와 묶음은 거두지 않는다."""
+    return slot != MAIN_SLOT and who != BATCH_WHO
+
+
+def unsaved(root: Path, tree: Path) -> list[str]:
+    """자리에 남은, 버리면 안 되는 커밋 안 한 파일."""
+    config = settings.read(root, settings.source(root))[1].get("batch", {})
+    return lease.changes(tree, config.get("generatedIgnore", []))
+
+
+def reclaim(root: Path, slot: str, by: str) -> bool:
+    """임대가 끝나 놀고 있는 자리를 거둔다. 커밋 안 한 것은 먼저 보관한다. 거뒀는지 돌려준다."""
+    lock, tree = pool_paths(root, slot)
+    if not lock.exists() or not tree.exists():
+        return False
+    with lease.using(lock) as mine:
+        if not mine or not lock.exists():  # 도구가 일하는 중이거나 다른 쪽이 먼저 거뒀다
+            return False
+        who = read_lock(lock)[0]
+        if not who or not has_lease(slot, who):
+            return False
+        now = lease.read(lock)
+        if now is None:
+            lease.write(lock, lease.minutes(root), note="옛 도구로 잡아 이제부터 잼")
+            return False
+        if now.left > 0:
+            return False
+        problem, kept = editor_busy(tree), []
+        if not problem:
+            try:
+                if files := unsaved(root, tree):
+                    kept.append(f"커밋 안 한 변경 {len(files)}개는 {lease.save(root, tree, slot, who, files)}")
+                if commit := lease.keep_commit(root, tree, slot):
+                    kept.append(f"자리에서 만든 커밋은 분기 {commit}")
+            except (OSError, RuntimeError) as error:
+                problem = f"변경을 보관하지 못함: {error}"
+        if problem:
+            # 기다리는 쪽이 볼 때마다 에디터에 다시 묻지 않도록 조금 늘린다
+            lease.write(lock, lease.after_test_minutes(root), note=f"만료됐지만 거두지 않음: {problem}")
+            if not now.note.startswith("만료됐지만"):
+                announce(root, f"⚠ 풀 {slot}: {who}의 임대가 끝났지만 거두지 않음({problem})")
+            return False
+        notice = f"{slot}: {who}의 임대가 끝나 {lease.now():%m-%d %H:%M}에 {by}가 거둠. " + (", ".join(kept) or "남긴 변경 없음")
+        lease.remember_reclaimed(root, who, notice)
+        free_slot(root, slot)
+    say(f"[풀] {notice}")
+    announce(root, f"풀 {notice}")
+    return True
+
+
+def tell_reclaimed(root: Path, who: str) -> None:
+    for notice in lease.reclaimed(root, who):
+        say(f"[거둬짐] {notice}")
+
+
+@contextlib.contextmanager
+def use_slot(root: Path, slot: str, who: str) -> Iterator[str]:
+    """내 자리에서 도구로 일하는 동안 쥔다. 쓸 수 없으면 이유, 쓸 수 있으면 빈 글을 준다."""
+    lock = pool_paths(root, slot)[0]
+    with lease.using(lock, USE_WAIT_SECONDS) as mine:
+        if not mine:
+            yield f"{slot}에서 다른 명령이 일하는 중(시험 중이거나, 임대가 끝나 거두는 중). 끝난 뒤 다시"
+        elif not lock.exists() or read_lock(lock)[0] != who:
+            yield f"{slot}은 이제 {who}의 자리가 아님"
+        else:
+            yield ""
+
+
+def my_slots(root: Path, who: str, only: str | None) -> list[str]:
+    return [slot for slot in held_slots(root, only) if holder(root, slot) == who]
+
+
+def holder(root: Path, slot: str) -> str:
+    """지금 잡은 이름. 읽는 사이 풀렸으면 빈 글."""
+    try:
+        return read_lock(pool_paths(root, slot)[0])[0]
+    except FileNotFoundError:
+        return ""
+
+
+def release(root: Path, slot: str, who: str) -> str | None:
+    """자리를 풀고 알린다. 못 풀면 이유."""
+    reason = free_slot(root, slot)
+    if reason:
+        return reason
+    say(f"[풀] {slot}을 풂({who})")
+    waiting = [w for w, _ in read_queue(root)]
+    announce(root, f"풀 {slot} 빔({who} 끝)" + (f", 다음 차례 {waiting[0]}" if waiting else ""))
+    return None
+
+
+def free_mine(root: Path, who: str, only: str | None) -> int:
+    for slot in my_slots(root, who, only)[:1]:
+        with use_slot(root, slot, who) as problem:
+            reason = problem or release(root, slot, who)
+        if reason:
+            say(f"[실패] {reason}")
+            return 1
+        return 0
+    say(f"[풀] {who}가 잡은 자리가 없습니다")
+    tell_reclaimed(root, who)
+    return 0
+
+
+def keep_mine(root: Path, who: str, only: str | None, minutes: int | None, why: str | None) -> int:
+    if not why or not why.strip() or minutes is None or not 1 <= minutes <= lease.MAX_KEEP_MINUTES:
+        say(f'[실패] pool keep --minutes <1~{lease.MAX_KEEP_MINUTES}> --why "<무엇을 하는지>"가 필요합니다')
+        return 2
+    for slot in my_slots(root, who, only)[:1]:
+        with use_slot(root, slot, who) as problem:
+            if not problem:
+                lease.write(pool_paths(root, slot)[0], minutes, " ".join(why.split()))
+        if problem:
+            say(f"[실패] {problem}")
+            return 1
+        say(f"[풀] {slot}: {who}의 임대를 지금부터 {minutes}분으로({why}). 먼저 끝나면 바로 pool free")
+        return 0
+    say(f"[실패] {who}가 잡은 자리가 없습니다(먼저 pool take)")
+    tell_reclaimed(root, who)
+    return 1
 
 
 REFRESH = "UnityEditor.AssetDatabase.Refresh(); return 0;"
@@ -523,10 +703,14 @@ def split_filters(args: list[str]) -> list[list[str]]:
     return [args]
 
 
+def test_running(out: str) -> bool:
+    state = re.search(r"^status:\s*(\S+)", out, re.MULTILINE)
+    return bool(state) and state.group(1).lower() in ("running", "pending", "starting", "queued")
+
+
 def parse_test_status(out: str) -> dict | None:
     """`unity command test status` 출력에서 끝난 실행의 요약. 아직 돌면 None."""
-    state = re.search(r"^status:\s*(\S+)", out, re.MULTILINE)
-    if state and state.group(1).lower() in ("running", "pending", "starting", "queued"):
+    if test_running(out):
         return None
     summary = re.search(r"^summary:\s*(\{.*\})\s*$", out, re.MULTILINE)
     if not summary:
@@ -559,61 +743,105 @@ def wait_test_status(unity: str, tree: Path) -> int:
     return 1
 
 
-def run_pool_test(root: Path, slots: list[str], who: str, test_args: str, branch: str | None = None) -> int:
-    """잡은 자리에서 빈 씬을 저장 없이 연 뒤 unity test를 돌린다.
+def run_pool_test(root: Path, who: str, only: str | None, test_args: str, branch: str | None, keep: bool) -> int:
+    """잡은 자리에서 시험하고 끝나면 푼다. 시험하는 동안은 임대가 끝나지 않는다."""
+    for slot in my_slots(root, who, only)[:1]:
+        lock = pool_paths(root, slot)[0]
+        with use_slot(root, slot, who) as problem:
+            if problem:
+                say(f"[실패] {problem}")
+                return 1
+            if has_lease(slot, who):
+                lease.renew(lock, lease.minutes(root))
+            code = test_slot(root, slot, who, test_args, branch)
+            after_test(root, slot, who, code, keep)
+        return code
+    say(f"[실패] {who}가 잡은 자리가 없습니다(먼저 pool take. 시험이 끝나면 저절로 풀리니 이어서 쓰려면 pool test --keep)")
+    tell_reclaimed(root, who)
+    return 1
+
+
+def after_test(root: Path, slot: str, who: str, code: int, keep: bool) -> None:
+    """시험을 마친 자리를 푼다. 옮길 생성물이 있으면 풀지 않고 임대를 짧게 줄인다."""
+    lock, tree = pool_paths(root, slot)
+    held = lease.read(lock)
+    if keep or (held and held.kept):
+        if has_lease(slot, who):
+            held = lease.renew(lock, lease.minutes(root))
+            say(f"[풀] {slot}을 계속 잡음(남은 임대 {held.left:.0f}분). 끝나면 바로 pool free")
+        else:
+            say(f"[풀] {slot}을 계속 잡음. 끝나면 바로 pool free")
+        return
+    reason = editor_busy(tree) if code else ""  # 시간이 넘어 돌아온 시험은 에디터에서 아직 돌 수 있다
+    if not reason and slot != MAIN_SLOT:
+        try:
+            files = unsaved(root, tree)
+        except RuntimeError as error:
+            files, reason = [], f"남은 변경을 확인하지 못함: {error}"
+        if files:
+            reason = f"커밋 안 한 생성물 {len(files)}개({', '.join(files[:3])}{' …' if len(files) > 3 else ''})"
+    reason = reason or release(root, slot, who)
+    if not reason:
+        return
+    short = ""
+    if has_lease(slot, who):
+        short = f" {lease.write(lock, lease.after_test_minutes(root), note=reason).left:.0f}분 뒤부터 다른 쪽이 거둘 수 있음."
+    say(f"[풀] {slot}을 풀지 않음: {reason}.{short} 내 워크트리로 옮기고 바로 pool free --who {who}")
+
+
+def test_slot(root: Path, slot: str, who: str, test_args: str, branch: str | None = None) -> int:
+    """빈 씬을 저장 없이 연 뒤 unity test를 돌린다.
     2026-12-13: 빌드가 중간에 실패해 저장 안 된 Untitled 씬이 남으면, 테스트 시작 때 에디터가
     "Scene(s) Have Been Modified" 창을 띄워 멈췄다(사용자가 매번 눌러야 했음). 테스트 직전에 항상 버린다."""
-    for slot in slots:
-        lock, tree = pool_paths(root, slot)
-        if not (lock.exists() and read_lock(lock)[0] == who):
-            continue
-        taken = lock.with_suffix(".branch")
-        branch = branch or (taken.read_text(encoding="utf-8") if taken.exists() else None)
-        wrong = head_mismatch(tree, branch) if branch else None
-        if wrong:
-            say(f"[실패] {wrong}. `pool take --branch {branch}`로 다시 꺼낸 뒤 시험할 것")
-            return 1
-        timer = pool_log.Timer(root, slot, who)
-        unity = shutil.which("unity")
-        if not unity:
-            say("[실패] unity 명령을 찾지 못함")
-            return 1
-        resolve = packages_changed(tree, lock.with_suffix(".packages"))
-        if resolve:
-            say("[풀] 패키지 구성이 바뀜 — 패키지부터 다시 읽음")
-        stale = refresh_and_compile(unity, tree, resolve, timer)
-        if stale:
-            say(f"[실패] 테스트 전 새로 고침·컴파일: {stale}")
-            return 1
-        # 빈 씬은 새로 고침 뒤에 연다. 새로 고침·씬 빌드가 씬을 다시 더럽히면 테스트 시작 때
-        # "Scene(s) Have Been Modified" 창이 떠 에디터가 멈췄다(2026-12-13 메인 자리).
-        blocked = blank_editor_scene(tree)
-        if blocked:
-            say(f"[실패] 테스트 전 빈 씬 열기: {blocked}")
-            return 1
-        # 열린 에디터에 보낸다. `unity test`는 새 에디터를 띄우려다 "이미 열려 있음"으로 실패한다(2026-12-13).
-        # 전체 EditMode는 10분을 넘는다: 기본 600초 제한에 걸려 결과를 못 받았다(2026-12-13).
-        args, playmode = playmode_args(test_args)
-        extra = [] if "--timeout" in args or playmode else ["--timeout", str(TEST_TIMEOUT_SECONDS)]
-        if not playmode:
-            # 새로 고침은 위에서 한 번만. 묶음마다 이 명령을 다시 부르면 매번 40초쯤 버린다(2026-12-15: 28묶음에 20분 넘음).
-            codes = []
-            for one in split_filters(args):
-                say(f"[테스트] {' '.join(one)}")
-                sys.stdout.flush()
-                with timer("시험"):
-                    codes.append(subprocess.run([unity, "command", "test", "run", *one, *extra, "--project-path", str(tree)]).returncode)
-            return 1 if any(codes) else 0
-        cmd = [unity, "command", "test", "run", *args, *extra, "--project-path", str(tree)]
-        with heavy.playing(who):
-            started = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-            if started.returncode != 0:
-                say(f"[실패] PlayMode 시작: {(started.stdout + started.stderr).strip()[:300]}")
-                return 1
+    lock, tree = pool_paths(root, slot)
+    taken = lock.with_suffix(".branch")
+    branch = branch or (taken.read_text(encoding="utf-8") if taken.exists() else None)
+    wrong = head_mismatch(tree, branch) if branch else None
+    if wrong:
+        say(f"[실패] {wrong}. `pool take --branch {branch}`로 다시 꺼낸 뒤 시험할 것")
+        return 1
+    timer = pool_log.Timer(root, slot, who)
+    unity = shutil.which("unity")
+    if not unity:
+        say("[실패] unity 명령을 찾지 못함")
+        return 1
+    resolve = packages_changed(tree, lock.with_suffix(".packages"))
+    if resolve:
+        say("[풀] 패키지 구성이 바뀜 — 패키지부터 다시 읽음")
+    stale = refresh_and_compile(unity, tree, resolve, timer)
+    if stale:
+        say(f"[실패] 테스트 전 새로 고침·컴파일: {stale}")
+        if "컴파일 실패" in stale:  # 곧 자리를 풀므로 오류를 지금 보여 준다
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                subprocess.run([unity, "command", "console", "get", "--level", "error", "--tail", "20", "--project-path", str(tree)], timeout=120)
+        return 1
+    # 빈 씬은 새로 고침 뒤에 연다. 새로 고침·씬 빌드가 씬을 다시 더럽히면 테스트 시작 때
+    # "Scene(s) Have Been Modified" 창이 떠 에디터가 멈췄다(2026-12-13 메인 자리).
+    blocked = blank_editor_scene(tree)
+    if blocked:
+        say(f"[실패] 테스트 전 빈 씬 열기: {blocked}")
+        return 1
+    # 열린 에디터에 보낸다. `unity test`는 새 에디터를 띄우려다 "이미 열려 있음"으로 실패한다(2026-12-13).
+    # 전체 EditMode는 10분을 넘는다: 기본 600초 제한에 걸려 결과를 못 받았다(2026-12-13).
+    args, playmode = playmode_args(test_args)
+    extra = [] if "--timeout" in args or playmode else ["--timeout", str(TEST_TIMEOUT_SECONDS)]
+    if not playmode:
+        # 새로 고침은 위에서 한 번만. 묶음마다 이 명령을 다시 부르면 매번 40초쯤 버린다(2026-12-15: 28묶음에 20분 넘음).
+        codes = []
+        for one in split_filters(args):
+            say(f"[테스트] {' '.join(one)}")
+            sys.stdout.flush()
             with timer("시험"):
-                return wait_test_status(unity, tree)
-    say(f"[실패] {who}가 잡은 자리가 없습니다(먼저 pool take)")
-    return 1
+                codes.append(subprocess.run([unity, "command", "test", "run", *one, *extra, "--project-path", str(tree)]).returncode)
+        return 1 if any(codes) else 0
+    cmd = [unity, "command", "test", "run", *args, *extra, "--project-path", str(tree)]
+    with heavy.playing(who):
+        started = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if started.returncode != 0:
+            say(f"[실패] PlayMode 시작: {(started.stdout + started.stderr).strip()[:300]}")
+            return 1
+        with timer("시험"):
+            return wait_test_status(unity, tree)
 
 
 def wait_for_slot(args: argparse.Namespace) -> int:
@@ -627,7 +855,6 @@ def wait_for_slot(args: argparse.Namespace) -> int:
     started = time.monotonic()
     told = ""
     while True:
-        warn_long_holds(Path(args.root).resolve())
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
             code = cmd_pool(take)
@@ -639,6 +866,7 @@ def wait_for_slot(args: argparse.Namespace) -> int:
             return code
         root = Path(args.root).resolve()
         slots = wanted_slots(root, args)
+        warn_long_holds(root)
         reason = why_waiting(root, slots, args.who)
         if time.monotonic() >= deadline:
             kept = "" if slots == [MAIN_SLOT] else " 대기 줄에는 남아 있음."
@@ -766,7 +994,7 @@ def cmd_heavy(args: argparse.Namespace) -> int:
         return 2
     cwd = Path.cwd()
     who = args.who or git(cwd, "branch", "--show-current").stdout.strip() or cwd.name
-    root = Path(args.root).resolve() if args.root else shared_root(cwd)
+    root = Path(args.root).resolve() if args.root else shine_files.shared_root(cwd)
     with heavy.seat(who, shlex.join(args.run), lambda: heavy_limit(root), say) as seat:
         return seat.run(args.run, cwd)
 
@@ -910,8 +1138,8 @@ def wait_result(root: Path, args: argparse.Namespace, sha: str, base: str, confi
         done = batch.take_result(root, args.who, sha)
         if done:
             return done
-        warn_long_holds(root)
         if not lead_batch(root, args, base, config):
+            warn_long_holds(root)
             time.sleep(args.poll_seconds)
     return None
 
@@ -945,6 +1173,46 @@ def why_waiting(root: Path, slots: list[str], who: str) -> str:
     return ", ".join(reasons)
 
 
+def slot_used(root: Path, slot: str) -> bool:
+    """지금 도구가 그 자리에서 일하는 중인가."""
+    with lease.using(pool_paths(root, slot)[0]) as free:
+        return not free
+
+
+def lease_state(root: Path, slot: str, who: str, age: float | None) -> str:
+    """잡힌 자리의 임대 설명."""
+    if who == BATCH_WHO:
+        return ""
+    now = lease.read(pool_paths(root, slot)[0])
+    why = f" · 이유: {now.why}" if now and now.why else ""
+    if slot_used(root, slot):
+        return f" · 도구가 일하는 중(만료 안 됨){why}"
+    if slot == MAIN_SLOT or now is None:
+        late = age is not None and age >= lease.minutes(root) and not (now and now.kept)
+        return (why + ("" if slot == MAIN_SLOT else " · 옛 도구로 잡음(누가 자리를 찾으면 그때부터 임대를 잼)")
+                + (f" ⚠ {lease.minutes(root)}분 넘음 — {who}에게 확인, 안 쓰면 free" if late else ""))
+    note = f" · {now.note}" if now.note else ""
+    if now.left > 0:
+        return f" · 남은 임대 {now.left:.0f}분{why}{note}"
+    return f" ⚠ 임대 만료 {-now.left:.0f}분 지남(놀고 있음) — 자리가 필요하면 take·wait·submit이 거둠{why}{note}"
+
+
+def idle_slots(root: Path, slots: list[str]) -> list[str]:
+    """비었거나 임대가 끝나 놀고 있는 풀 자리."""
+    idle = []
+    for slot in slots:
+        lock, tree = pool_paths(root, slot)
+        if not tree.exists():
+            continue
+        who = holder(root, slot)
+        now = lease.read(lock)
+        if not who:
+            idle.append(f"{slot}(비어 있음)")
+        elif has_lease(slot, who) and now and now.left <= 0 and not slot_used(root, slot):
+            idle.append(f"{slot}({who}의 임대 만료)")
+    return idle
+
+
 def slot_state(root: Path, slot: str) -> str:
     lock, tree = pool_paths(root, slot)
     waiting = [w for w, _ in read_queue(root)]
@@ -952,8 +1220,7 @@ def slot_state(root: Path, slot: str) -> str:
         who, when = read_lock(lock)
         age = age_minutes(when)
         state = f"{who} 사용 중" + (f" ({age:.0f}분째)" if age is not None else "")
-        if age is not None and age >= LONG_HOLD_MINUTES:
-            state += f" ⚠ {LONG_HOLD_MINUTES}분 넘음 — 테스트가 도는지 {who}에게 확인, 안 쓰면 free"
+        state += lease_state(root, slot, who, age)
         if who in waiting:
             state += " ⚠ 자리를 잡은 채 줄에도 서 있음(잊은 자리)"
         return state
@@ -978,7 +1245,12 @@ def show_pool(root: Path, args: argparse.Namespace) -> int:
     say("[대기 줄] " + (" → ".join(w for w, _ in read_queue(root)) or "없음"))
     if now := batch.running(root):
         say("[묶음 도는 중] " + ", ".join(f"{slot}({', '.join(names)})" for slot, names in now.items()))
-    if names := [path.stem for path in batch.batch_dir(root, "inbox").glob("*.json")]:
+    names = [path.stem for path in batch.batch_dir(root, "inbox").glob("*.json")]
+    idle = idle_slots(root, slots)
+    if idle and (names or read_queue(root)):
+        wanting = list(dict.fromkeys([w for w, _ in read_queue(root) if w != BATCH_WHO] + names))
+        say(f"⚠⚠ [자리가 놀고 있음] {', '.join(idle)} ← 기다림: {', '.join(wanting) or BATCH_WHO}. 기다리는 쪽의 pool wait·submit이 살아 있는지 볼 것")
+    if names:
         reason = why_not_together(root)
         say(f"[다음 묶음] {', '.join(names)}" + (f" | 동시에 시작하지 않음: {reason}" if reason else ""))
     say(heavy.describe())
@@ -1026,25 +1298,15 @@ def cmd_pool(args: argparse.Namespace) -> int:
         say(f"[대기 줄] {args.who} 빠짐")
         return 0
     if args.action == "test":
-        return run_pool_test(root, held_slots(root, args.slots), args.who, args.test_args or "", args.branch)
+        return run_pool_test(root, args.who, args.slots, args.test_args or "", args.branch, args.keep)
+    if args.action == "keep":
+        return keep_mine(root, args.who, args.slots, args.minutes, args.why)
     if args.action == "submit":
         return cmd_submit(root, args)
     if args.action == "wait":
         return wait_for_slot(args)
     if args.action == "free":
-        for slot in held_slots(root, args.slots):
-            lock, _ = pool_paths(root, slot)
-            if read_lock(lock)[0] == args.who:
-                reason = free_slot(root, slot)
-                if reason:
-                    say(f"[실패] {reason}")
-                    return 1
-                say(f"[풀] {slot}을 풂({args.who})")
-                waiting = [w for w, _ in read_queue(root)]
-                announce(root, f"풀 {slot} 빔({args.who} 끝)" + (f", 다음 차례 {waiting[0]}" if waiting else ""))
-                return 0
-        say(f"[풀] {args.who}가 잡은 자리가 없습니다")
-        return 0
+        return free_mine(root, args.who, args.slots)
     return take_pool(root, args)[0]
 
 
@@ -1053,9 +1315,14 @@ def take_pool(root: Path, args: argparse.Namespace) -> tuple[int, str]:
     # 이미 잡은 자리가 있으면 줄에 서지 않고 그 자리를 쓴다(잊고 줄 서면 자리가 논다, 2026-12-12 main).
     # 묶음은 여럿이 같은 이름으로 동시에 돌므로 늘 새 자리를 잡는다.
     given = split_names(args.slots)
-    for slot in held_slots(root) if args.who != BATCH_WHO else []:
+    for slot in my_slots(root, args.who, None) if args.who != BATCH_WHO else []:
         lock, tree = pool_paths(root, slot)
-        if (slot in given if given else slot != MAIN_SLOT) and read_lock(lock)[0] == args.who:
+        if slot not in given if given else slot == MAIN_SLOT:
+            continue
+        with use_slot(root, slot, args.who) as problem:
+            if problem:
+                say(f"[대기] {problem}")
+                return 1, ""
             leave_queue(root, args.who)
             if args.branch:
                 blocked = blank_editor_scene(tree)
@@ -1067,6 +1334,8 @@ def take_pool(root: Path, args: argparse.Namespace) -> tuple[int, str]:
                     say(f"[실패] {wrong}")
                     return 1, ""
                 lock.with_suffix(".branch").write_text(args.branch, encoding="utf-8")
+            if has_lease(slot, args.who):
+                lease.renew(lock, lease.minutes(root))
             say(f"[풀] {args.who}는 이미 {slot}을 잡고 있습니다. 거기서 테스트: {tree} (끝나면 crew.py pool free --who {args.who})")
             return 0, slot
     slots = wanted_slots(root, args)
@@ -1082,7 +1351,10 @@ def take_pool(root: Path, args: argparse.Namespace) -> tuple[int, str]:
         place = join_queue(root, args.who)
         say(f"[대기] 앞에 {waiting[0]}가 있습니다. {args.who}는 {place}번째. 코드·문서를 쓰다가 몇 분 뒤 다시 take")
         return 1, ""
-    for slot in slots:
+    # 빈 자리부터. 하나도 없을 때만 임대가 끝난 자리를 거둬 잡는다.
+    for slot, idle in itertools.chain(((s, False) for s in slots), ((s, True) for s in slots)):
+        if idle and not reclaim(root, slot, args.who):
+            continue
         reason = take_slot(root, slot, args.who, args.branch)
         if reason == "":
             continue
@@ -1091,7 +1363,11 @@ def take_pool(root: Path, args: argparse.Namespace) -> tuple[int, str]:
             return 1, ""
         leave_queue(root, args.who)
         _, tree = pool_paths(root, slot)
+        tell_reclaimed(root, args.who)
+        lease.forget_reclaimed(root, args.who)
         say(f"[풀] {args.who}가 {slot}을 잡음")
+        if has_lease(slot, args.who):
+            say(f"임대 {lease.minutes(root)}분. 도구로 쓰면 다시 늘고, pool test가 끝나면 저절로 풀림. 도구 밖에서 더 쓰려면 pool keep --minutes N --why \"이유\"")
         say("시험만 할 거면 자리를 풀고 pool submit(묶음 검증). 직접 잡는 것은 캡처·플레이 확인·측정만")
         say(f"테스트는 열린 에디터에 보낸다(unity test 일괄 실행은 열린 에디터와 충돌): {tree} (끝나면 crew.py pool free --who {args.who})")
         announce(root, f"풀 {slot}: {args.who} 사용 시작" + (f"({args.branch})" if args.branch else ""))
@@ -1187,10 +1463,13 @@ def build_parser() -> argparse.ArgumentParser:
     tree.set_defaults(func=cmd_worktree)
 
     pool = sub.add_parser("pool")
-    pool.add_argument("action", choices=["submit", "setup", "stats", "take", "free", "show", "leave", "test", "wait"])
+    pool.add_argument("action", choices=["submit", "setup", "stats", "take", "free", "show", "leave", "test", "keep", "wait"])
     pool.add_argument("--wait-minutes", type=float, help="wait·submit: 이 시간 안에 안 되면 끝냄(기본 wait 60분, submit 240분)")
     pool.add_argument("--poll-seconds", type=float, default=30, help="wait: 다시 볼 간격(사람·AI 턴이 아니라 이 스크립트가 봄)")
     pool.add_argument("--test-args", help='test에서 unity test에 넘길 인자, 예: "--mode editor --filter UiFinish,ShopRules"(쉼표로 여러 개, 새로 고침은 한 번)')
+    pool.add_argument("--keep", action="store_true", help="test: 끝나도 자리를 풀지 않음(생성물을 옮기거나 이어서 시험할 때)")
+    pool.add_argument("--minutes", type=int, help="keep: 지금부터 몇 분 더 쓸지")
+    pool.add_argument("--why", help="keep: 무엇을 하는지(pool show에 보임)")
     pool.add_argument("--root", required=True)
     pool.add_argument("--slots", help="앞에서부터 잡음(기본 설정 editors.pool만큼). 저장소 폴더(main)는 패널 원본이라 기본에서 뺌(2026-12-13), 메인 세션만 --slots main으로 씀")
     pool.add_argument("--who")

@@ -68,6 +68,8 @@
 | `worktree check 폴더` | 세션을 닫기 전 점검(커밋 안 한 변경, 앞선 커밋) | `worktree check .claude/worktrees/growth` |
 | `worktree rename 폴더 역할` | 브랜치 `claude/역할` + 폴더 이동(커밋 유지) | `worktree rename .claude/worktrees/ui-ux-design-1f0703 uiux` |
 | `pool submit --who 대장 --branch 묶음분기` | 합치기·자리·굽기·시험·비우기를 한 번에. 빈 풀 자리 수만큼 동시에 돎(남은 메모리가 설정 `editors.minFreeMemoryGb`보다 적으면 하나씩) | `pool submit --who lead_ui --branch claude/batch-ui --bake` |
+| `pool test --who 세션 --test-args "…" [--keep]` | 잡은 자리에서 시험하고 끝나면 저절로 풂(`--keep`이면 안 풂). 커밋 안 한 생성물이 있으면 풀지 않고 임대를 5분(설정 `editors.leaseAfterTestMinutes`)으로 줄임 | `pool test --root <프로젝트> --who growth --test-args "--mode editor --filter Bag"` |
+| `pool keep --who 세션 --minutes N --why "이유"` | 도구 밖에서 오래 쓸 때 임대를 늘림. 임대는 20분(설정 `editors.leaseMinutes`)이고, 끝나면 자리를 찾는 쪽이 변경을 보관한 뒤 거둠 | `pool keep --root <프로젝트> --who growth --minutes 40 --why "사용자 확인"` |
 | `pool setup` | 설정 `editors.pool`보다 모자란 자리의 워크트리만 만들고, 켤 에디터와 남은 자리를 안내 | `pool setup --root <프로젝트>` |
 | `heavy -- 명령` | `dotnet test` 같은 무거운 시험을 컴퓨터 전체에서 정한 개수(설정 `heavy.slots`)만, 낮은 우선순위와 정한 스레드 수(설정 `heavy.threads`)로 돌림. `pool submit`은 알아서 거치므로 감싸지 않는다 | `heavy -- dotnet test Tests/Pure` |
 

@@ -41,14 +41,16 @@ def source(root: Path) -> str:
     return "HEAD"
 
 
-def count(root: Path, section: str, key: str) -> int:
-    """설정 맨 바깥 section 칸의 key 값(1 이상의 정수)."""
+def count(root: Path, section: str, key: str, default: int | None = None) -> int:
+    """설정 맨 바깥 section 칸의 key 값(1 이상의 정수). default를 주면 안 적었을 때 그 값."""
     ref = source(root)
     where, data = read(root, ref)
     cell = data.get(section)
     value = cell.get(key) if isinstance(cell, dict) else None
     if type(value) is int and value >= 1:
         return value
+    if value is None and default is not None:
+        return default
     place = "본체 폴더가 꺼낸 커밋" if ref == "HEAD" else f"{ref.removeprefix('refs/remotes/').removeprefix('refs/heads/')} 분기"
     now = "칸이 없음" if value is None else f"지금 값 {json.dumps(value, ensure_ascii=False)}"
     raise SettingError(f'{place}의 {where or "shine.config.json"} 맨 바깥에 "{section}": {{"{key}": 개수}}를 1 이상의 정수로 적을 것({now}, 저장소 {root})')
