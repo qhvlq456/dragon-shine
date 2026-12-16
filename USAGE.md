@@ -68,7 +68,8 @@
 | `worktree check 폴더` | 세션을 닫기 전 점검(커밋 안 한 변경, 앞선 커밋) | `worktree check .claude/worktrees/growth` |
 | `worktree rename 폴더 역할` | 브랜치 `claude/역할` + 폴더 이동(커밋 유지) | `worktree rename .claude/worktrees/ui-ux-design-1f0703 uiux` |
 | `pool submit --who 대장 --branch 묶음분기` | 합치기·자리·굽기·시험·비우기를 한 번에 | `pool submit --who lead_ui --branch claude/batch-ui --bake` |
-| `heavy -- 명령` | `dotnet test` 같은 무거운 시험을 컴퓨터 전체에서 하나씩만, 낮은 우선순위와 정한 스레드 수(설정 `heavy.threads`)로 돌림. `pool submit`은 알아서 거치므로 감싸지 않는다 | `heavy -- dotnet test Tests/Pure` |
+| `pool setup` | 설정 `editors.pool`보다 모자란 자리의 워크트리만 만들고, 켤 에디터와 남은 자리를 안내 | `pool setup --root <프로젝트>` |
+| `heavy -- 명령` | `dotnet test` 같은 무거운 시험을 컴퓨터 전체에서 정한 개수(설정 `heavy.slots`)만, 낮은 우선순위와 정한 스레드 수(설정 `heavy.threads`)로 돌림. `pool submit`은 알아서 거치므로 감싸지 않는다 | `heavy -- dotnet test Tests/Pure` |
 
 ## 5. 지휘 구조 (메인 + 자식)
 - 메인 1(지휘·병합 관문) + 분야 자식 최대 4(예: 전투·성장·UI/UX·밸런스). 새 자식 세션은 만들지 않고, 일은 기존 세션에 메시지로 보낸다.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -137,7 +138,7 @@ class WorktreeTests(unittest.TestCase):
 
 class PoolWaitTests(unittest.TestCase):
     def args(self) -> argparse.Namespace:
-        return argparse.Namespace(action="wait", root=".", who="t", branch=None, slots="pool_a",
+        return argparse.Namespace(action="wait", root=".", who="t", branch=None, slots="main",
                                   first=False, test_args=None, wait_minutes=0, poll_seconds=0)
 
     def test_wait_returns_when_take_succeeds_and_times_out_quietly(self) -> None:
@@ -229,9 +230,7 @@ M = ("--slots", "pool_a,pool_b,main")
 
 class PoolTests(WorktreeTests):
     def test_take_checks_out_branch_and_second_session_gets_next_slot(self) -> None:
-        for slot in ("pool_a", "pool_b"):
-            git(self.repo, "worktree", "add", "-q", "--detach", str(self.repo / ".claude" / "worktrees" / slot), "main")
-        root = str(self.repo)
+        root = self.make_slots()
         code, out = run("pool", "take", "--root", root, "--who", "skill", "--branch", "claude/nice-hellman-1d0883")
         self.assertEqual(code, 0, out)
         self.assertIn("pool_a", out)
@@ -242,7 +241,14 @@ class PoolTests(WorktreeTests):
         run("pool", "free", "--root", root, "--who", "skill")
         self.assertIn("pool_a", run("pool", "take", "--root", root, "--who", "equip", *two)[1])
 
+    def setting(self, **sections) -> None:
+        """본체가 꺼낸 커밋에 설정을 적는다(통합 분기를 쓰지 않는 프로젝트)."""
+        (self.repo / "shine.config.json").write_text(json.dumps(sections), encoding="utf-8")
+        git(self.repo, "add", "shine.config.json")
+        git(self.repo, "commit", "-qm", "설정")
+
     def make_slots(self) -> str:
+        self.setting(editors={"pool": 2})
         for slot in ("pool_a", "pool_b"):
             git(self.repo, "worktree", "add", "-q", "--detach", str(self.repo / ".claude" / "worktrees" / slot), "main")
         return str(self.repo)
@@ -274,9 +280,7 @@ class PoolTests(WorktreeTests):
 
     def test_submit_runs_one_batch_and_frees_the_slot(self) -> None:
         root = self.make_slots()
-        (self.repo / "shine.config.json").write_text('{"batch": {"integrate": "main"}}', encoding="utf-8")
-        git(self.repo, "add", "shine.config.json")
-        git(self.repo, "commit", "-qm", "설정")
+        self.setting(batch={"integrate": "main"}, editors={"pool": 2})
         git(self.repo, "remote", "add", "origin", root)
         git(self.repo, "fetch", "-q", "origin")
         runs: list[object] = []
@@ -310,6 +314,67 @@ class PoolTests(WorktreeTests):
             os.chdir(here)
         self.assertNotIn("사용 중", run("pool", "show", "--root", root)[1])
 
+    def test_pool_size_comes_from_settings_and_setup_is_repeatable(self) -> None:
+        root = str(self.repo)
+        trees = self.repo / ".claude" / "worktrees"
+        for size, names in ((1, ["pool_a"]), (2, ["pool_a", "pool_b"]), (3, ["pool_a", "pool_b", "pool_c"])):
+            self.setting(editors={"pool": size})
+            code, out = run("pool", "setup", "--root", root)
+            self.assertEqual(code, 0, out)
+            self.assertEqual(out.count("unity open"), 1, "새로 만든 자리만 켜는 명령을 안내")
+            self.assertEqual(sorted(t.name for t in trees.glob("pool_*")), names)
+            (trees / names[-1] / "내것.txt").write_text("두 번째 setup이 지우면 안 됨", encoding="utf-8")
+            code, out = run("pool", "setup", "--root", root)
+            self.assertEqual((code, out.count("이미 있음"), out.count("만듦(")), (0, size, 0), out)
+            self.assertTrue((trees / names[-1] / "내것.txt").exists())
+            taken = [run("pool", "take", "--root", root, "--who", f"s{i}")[0] for i in range(size + 1)]
+            self.assertEqual(taken, [0] * size + [1], "개수만큼만 잡힌다")
+            run("pool", "leave", "--root", root, "--who", f"s{size}")
+            for i in range(size):
+                self.assertEqual(run("pool", "free", "--root", root, "--who", f"s{i}")[0], 0)
+
+    def test_shrinking_keeps_the_holder_but_gives_the_slot_to_no_one_new(self) -> None:
+        root = self.make_slots()
+        run("pool", "take", "--root", root, "--who", "a")
+        run("pool", "take", "--root", root, "--who", "b")
+        self.setting(editors={"pool": 1})
+        self.assertIn("[풀] pool_b: 설정 밖, 남은 자리 — b 사용 중", run("pool", "show", "--root", root)[1])
+        self.assertIn("이미 pool_b", run("pool", "take", "--root", root, "--who", "b")[1])
+        self.assertIn("pool_b을 풂(b)", run("pool", "free", "--root", root, "--who", "b")[1])
+        self.assertEqual(run("pool", "take", "--root", root, "--who", "c")[0], 1, "남은 자리가 비어도 기다린다")
+        code, out = run("pool", "take", "--root", root, "--who", "c", "--slots", "pool_b")
+        self.assertEqual(code, 2, out)
+        self.assertIn("설정 밖", out)
+        out = run("pool", "setup", "--root", root)[1]
+        self.assertIn("git worktree remove", out)
+        self.assertTrue((self.repo / ".claude" / "worktrees" / "pool_b").exists(), "지우는 것은 안내만 한다")
+
+    def test_missing_or_bad_pool_size_stops_but_main_and_free_still_work(self) -> None:
+        root = self.make_slots()
+        run("pool", "take", "--root", root, "--who", "a")
+        for value in ({}, {"editors": {"pool": 0}}, {"editors": {"pool": "2"}}, {"editors": {"pool": 1.5}}):
+            with self.subTest(value):
+                self.setting(**value)
+                for action in ("take", "show", "setup"):
+                    code, out = run("pool", action, "--root", root, "--who", "b")
+                    self.assertEqual(code, 2, out)
+                    self.assertIn('shine.config.json 맨 바깥에 "editors": {"pool": 개수}', out)
+        self.assertEqual(run("pool", "take", "--root", root, "--who", "m", "--slots", "main")[0], 0)
+        self.assertEqual(run("pool", "free", "--root", root, "--who", "a")[0], 0)
+
+    def test_size_is_read_from_the_integration_branch_not_the_callers(self) -> None:
+        self.setting(batch={"integrate": "모으기"}, editors={"pool": 2})
+        git(self.repo, "branch", "모으기")
+        git(self.repo, "rm", "-q", "shine.config.json")
+        git(self.repo, "commit", "-qm", "설정이 없는 옛 분기")
+        (self.repo / ".shine").mkdir()
+        (self.repo / ".shine" / "board.json").write_text('{"integrate": "모으기"}', encoding="utf-8")
+        self.assertEqual(crew.settings.pool_slots(self.repo), ["pool_a", "pool_b"])
+        git(self.repo, "update-ref", "refs/remotes/origin/모으기", "main")
+        with self.assertRaises(crew.settings.SettingError) as caught:
+            crew.settings.pool_slots(self.repo)
+        self.assertIn("origin/모으기 분기", str(caught.exception), "올라간 통합 분기가 내 컴퓨터의 것보다 먼저다")
+
     def test_main_is_last_slot_and_returns_to_its_branch(self) -> None:
         root = self.make_slots()
         run("pool", "take", "--root", root, "--who", "a", *M)
@@ -335,6 +400,38 @@ class PoolTests(WorktreeTests):
         code, out = run("pool", "free", "--root", root, "--who", "c")
         self.assertEqual(code, 1, out)
         self.assertIn("바뀐 파일", out)
+
+    def test_waiting_for_main_tells_why_and_never_blocks_the_pool_queue(self) -> None:
+        root = self.make_slots()
+        jenkins = ("--root", root, "--who", "jenkins", "--slots", "main")
+        wait = ("pool", "wait", *jenkins, "--wait-minutes", "0", "--poll-seconds", "0")
+
+        def blocked(reason: str) -> None:
+            crew.join_queue(self.repo, "jenkins")  # 예전 도구가 남긴 줄
+            for out in (run("pool", "take", *jenkins)[1], run(*wait)[1], run("pool", "take", *jenkins, "--first")[1]):
+                self.assertIn(reason, out)
+                self.assertNotIn("번째", out)
+                self.assertNotIn("줄에는 남아", out)
+            self.assertEqual(crew.read_queue(self.repo), [])
+            self.assertEqual(run("pool", "take", "--root", root, "--who", "ui", "--slots", "pool_a")[0], 0, "빈 풀 자리는 바로 잡힌다")
+            run("pool", "free", "--root", root, "--who", "ui")
+
+        (self.repo / "a.txt").write_text("메인 작업 중", encoding="utf-8")
+        blocked("main에 커밋 안 한 파일 1개")
+        self.assertEqual((self.repo / "a.txt").read_text(encoding="utf-8"), "메인 작업 중", "남의 변경은 그대로")
+        git(self.repo, "checkout", "--", "a.txt")
+        self.assertEqual(run(*wait)[0], 0, "변경이 없어지면 잡는다")
+        self.assertIn("main을 풂(jenkins)", run("pool", "free", "--root", root, "--who", "jenkins")[1])
+        run("pool", "take", "--root", root, "--who", "main", "--slots", "main")
+        blocked("main 사용 중(main)")
+
+    def test_pool_wait_timeout_tells_who_holds_the_slot(self) -> None:
+        root = self.make_slots()
+        run("pool", "take", "--root", root, "--who", "a", "--slots", "pool_a")
+        code, out = run("pool", "wait", "--root", root, "--who", "b", "--slots", "pool_a", "--wait-minutes", "0", "--poll-seconds", "0")
+        self.assertEqual(code, 2)
+        self.assertIn("pool_a 사용 중(a)", out.splitlines()[-1])
+        self.assertIn("대기 줄에는 남아", out)
 
     def test_queue_keeps_order(self) -> None:
         root = self.make_slots()

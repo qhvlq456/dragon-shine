@@ -117,6 +117,24 @@ def check_project(report: Report, root: Path) -> None:
         report.warn(f"상태 폴더 {status_dir}가 .gitignore에 없음", f".gitignore에 /{status_dir}/ 한 줄 추가(상태 파일은 세션마다 바뀜).")
 
 
+def check_session_programs(report: Report, root: Path) -> None:
+    """command로 여는 연결은 세션마다 프로그램을 하나씩 띄워 CPU를 쓴다. 키가 들어 있을 수 있어 이름만 보여 준다."""
+    path = root / ".mcp.json"
+    if not path.is_file():
+        return
+    try:
+        servers = json.loads(path.read_text(encoding="utf-8-sig")).get("mcpServers", {})
+        starting = [name for name, server in servers.items() if "command" in server.keys()]
+    except (ValueError, AttributeError):
+        report.fail(f"연결 설정을 읽지 못함: {path}", 'JSON 문법과 모양을 고친다: {"mcpServers": {"이름": {"type": "http", "url": "주소"}}}')
+        return
+    if starting:
+        report.fail(f".mcp.json에 세션마다 프로그램을 띄우는 연결(command): {', '.join(starting)}",
+                    "주소 연결(url)로 바꾸거나 지우고 명령줄 도구를 쓴다. 꼭 필요하면 하나만 띄워 여러 세션이 나눠 쓴다(dragon-shine-editor-pool 2-3장).")
+        return
+    report.ok(f".mcp.json 연결 {len(servers)}개에 세션마다 뜨는 프로그램 없음")
+
+
 def check_link(report: Report, root: Path) -> None:
     personal = Path.home() / ".claude" / "skills" / "dragon-shine-planning"
     if personal.exists():
@@ -182,6 +200,7 @@ def main(argv: list[str]) -> int:
     check_tool(report, "claude", False, "Claude Code 패널을 쓸 때만 필요. 다른 AI는 shine.py show로 본다.")
     check_skill_files(report)
     check_project(report, root)
+    check_session_programs(report, root)
     check_language_guard(report)
     check_process_guard(report)
     check_link(report, root)

@@ -6,7 +6,8 @@ worktree check 폴더      세션을 닫기 전 점검(커밋 안 한 변경, �
 worktree rename 폴더 역할 브랜치 이름 바꾸기 + 폴더 옮기기(커밋 유지)
 pool submit              시험은 이걸로: 분기를 올려 두면 다른 분기와 한 묶음으로 합쳐 에디터 한 번으로 시험하고 결과를 준다(batch.py)
 pool take|free|show|leave 자리 직접 잡기(캡처·플레이 확인·측정만). 없으면 대기 줄, 잡고 풀 때 패널 기록
-heavy -- 명령            무거운 시험을 컴퓨터 전체에서 하나씩만, 스레드·우선순위를 눌러 돌림(heavy.py)
+pool setup               설정(editors.pool)보다 모자란 자리의 워크트리만 만들고 에디터 켜는 명령을 안내
+heavy -- 명령            무거운 시험을 컴퓨터 전체에서 설정(heavy.slots)만큼만, 스레드·우선순위를 눌러 돌림(heavy.py)
 pool stats               단계별로 걸린 시간의 하루 합(pool_log.py)
 tidy --root 저장소       모든 워크트리 표: 브랜치·안 올린 변경·main에 없는 커밋·유니티 에디터 열림 → 정리 판정
 
@@ -36,6 +37,8 @@ import batch  # noqa: E402
 import dialog_guard  # noqa: E402
 import heavy  # noqa: E402
 import pool_log  # noqa: E402
+import settings  # noqa: E402
+from shine_files import shared_root  # noqa: E402
 
 NAME_RULE = re.compile(r"^[a-z]+(_[a-z]+)?$")
 STALE_MINUTES = 30
@@ -201,6 +204,22 @@ def pool_paths(root: Path, slot: str) -> tuple[Path, Path]:
     lock = root.joinpath(*POOL_DIR) / f"{slot}.lock"
     tree = root if slot == MAIN_SLOT else root / ".claude" / "worktrees" / slot
     return lock, tree
+
+
+def held_slots(root: Path, only: str | None = None) -> list[str]:
+    """지금 잡혀 있는 자리(메인은 맨 뒤). 개수를 줄여 설정에서 빠진 자리도 쓰던 사람은 여기서 찾아 풀 수 있다. only = --slots."""
+    found = sorted((lock.stem for lock in root.joinpath(*POOL_DIR).glob("*.lock")), key=lambda slot: (slot == MAIN_SLOT, slot))
+    return [slot for slot in found if not only or slot in (*split_names(only), MAIN_SLOT)]
+
+
+def split_names(text: str | None) -> list[str]:
+    return [name.strip() for name in (text or "").split(",") if name.strip()]
+
+
+def leftover_slots(root: Path, slots: list[str]) -> list[str]:
+    """설정보다 많아 남은 자리(잡혀 있거나 워크트리가 있음)."""
+    found = {*held_slots(root), *(tree.name for tree in pool_paths(root, "x")[1].parent.glob("pool_*"))}
+    return sorted(name for name in found if settings.POOL_NAME.fullmatch(name) and name not in slots)
 
 
 def queue_path(root: Path) -> Path:
@@ -605,6 +624,7 @@ def wait_for_slot(args: argparse.Namespace) -> int:
     deadline = time.monotonic() + args.wait_minutes * 60
     take = argparse.Namespace(**{**vars(args), "action": "take"})
     started = time.monotonic()
+    told = ""
     while True:
         warn_long_holds(Path(args.root).resolve())
         buffer = io.StringIO()
@@ -616,9 +636,16 @@ def wait_for_slot(args: argparse.Namespace) -> int:
             if code == 0:
                 pool_log.record(Path(args.root).resolve(), "", args.who, "기다림", time.monotonic() - started)
             return code
+        root = Path(args.root).resolve()
+        slots = wanted_slots(root, args)
+        reason = why_waiting(root, slots, args.who)
         if time.monotonic() >= deadline:
-            say(f"[대기] {args.wait_minutes}분 안에 자리가 나지 않음. 대기 줄에는 남아 있음. 다시 pool wait를 걸 것")
+            kept = "" if slots == [MAIN_SLOT] else " 대기 줄에는 남아 있음."
+            say(f"[대기] {args.wait_minutes}분 안에 자리가 나지 않음: {reason}.{kept} 다시 pool wait를 걸 것")
             return 2
+        if reason != told:
+            say(f"[대기] {reason}")
+            told = reason
         time.sleep(args.poll_seconds)
 
 
@@ -706,13 +733,9 @@ def parse_rows(text: str) -> list[batch.TestRow]:
     return rows
 
 
-def read_config(cwd: Path, commit: str, section: str = "batch") -> dict:
-    """그 커밋의 shine 설정에서 한 칸(기본은 묶음 검증 값)."""
-    for where in ("shine.config.json", "docs/shine.config.json", "Docs/shine.config.json"):
-        shown = git(cwd, "show", f"{commit}:{where}")
-        if shown.returncode == 0:
-            return json.loads(shown.stdout).get(section, {})
-    return {}
+def read_config(cwd: Path, commit: str) -> dict:
+    """그 커밋의 shine 설정에서 묶음 검증 값."""
+    return settings.read(cwd, commit)[1].get("batch", {})
 
 
 def tree_of(cwd: Path, branch: str) -> Path:
@@ -726,13 +749,8 @@ def tree_of(cwd: Path, branch: str) -> Path:
     return cwd
 
 
-def heavy_threads(cwd: Path) -> int | None:
-    """무거운 시험이 쓸 스레드 수. 이 분기의 설정에 없으면 통합 분기의 설정을 본다."""
-    integrate = read_config(cwd, "HEAD").get("integrate", "")
-    threads = (read_config(cwd, "HEAD", "heavy") or read_config(cwd, f"origin/{integrate}", "heavy")).get("threads")
-    if not threads:
-        say('[무거운 시험] shine.config.json에 "heavy": {"threads": 수}가 없어 스레드 수는 묶지 않음')
-    return threads
+def heavy_limit(root: Path) -> heavy.Limit:
+    return heavy.Limit(settings.count(root, "heavy", "slots"), settings.count(root, "heavy", "threads"))
 
 
 def cmd_heavy(args: argparse.Namespace) -> int:
@@ -741,8 +759,9 @@ def cmd_heavy(args: argparse.Namespace) -> int:
         return 2
     cwd = Path.cwd()
     who = args.who or git(cwd, "branch", "--show-current").stdout.strip() or cwd.name
-    with heavy.seat(who, shlex.join(args.run), say) as seat:
-        return seat.run(args.run, cwd, heavy_threads(cwd))
+    root = Path(args.root).resolve() if args.root else shared_root(cwd)
+    with heavy.seat(who, shlex.join(args.run), lambda: heavy_limit(root), say) as seat:
+        return seat.run(args.run, cwd)
 
 
 def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str) -> str | None:
@@ -761,7 +780,7 @@ def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str) -> str |
         return None
     if reason := changed():
         return reason
-    with heavy.seat(who, command, say) as seat, tempfile.TemporaryFile() as out:
+    with heavy.seat(who, command, lambda: heavy_limit(root), say) as seat, tempfile.TemporaryFile() as out:
         if seat.waited:
             pool_log.record(root, "", who, pool_log.HEAVY_WAIT, seat.waited)
             # 기다리는 사이 같은 내용이 통과했거나 폴더가 바뀌었을 수 있다
@@ -771,7 +790,7 @@ def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str) -> str |
                 return reason
         say(f"[묶음] 유니티 없는 시험 먼저: {command}")
         with pool_log.Timer(root, "", who)("유니티 없는 시험"):
-            code = seat.run(shlex.split(command), cwd, heavy_threads(cwd), out)
+            code = seat.run(shlex.split(command), cwd, out)
         out.seek(0)
         text = out.read().decode("utf-8", errors="replace")
     if code != 0:
@@ -791,7 +810,7 @@ def lead_batch(root: Path, args: argparse.Namespace, base: str, config: dict) ->
         if "[실패]" in buffer.getvalue():
             say(buffer.getvalue().strip())
         return
-    slot = next(s for s in args.slots.split(",") if read_lock(pool_paths(root, s)[0])[0] == BATCH_WHO)
+    slot = next(s for s in held_slots(root) if read_lock(pool_paths(root, s)[0])[0] == BATCH_WHO)
     subs, results = batch.collect(root), {}
     try:
         say(f"[묶음] {slot}에서 {len(subs)}개 시작: {', '.join(s.who for s in subs)}")
@@ -824,12 +843,12 @@ def cmd_submit(root: Path, args: argparse.Namespace) -> int:
         return 1
     done = batch.take_result(root, args.who, sha)
     if done is None:
+        wanted_slots(root, args)  # 설정이 잘못됐으면 시험을 돌리기 전에 멈춘다
         reason = quick_test(root, cwd, sha, config, args.who)
         if reason:
             say(f"[실패] {reason}")
             return 1
-        split = lambda text: [name.strip() for name in text.split(",") if name.strip()]
-        batch.put(root, batch.Submission(args.who, branch, sha, split(args.filter), split(args.playmode), args.bake))
+        batch.put(root, batch.Submission(args.who, branch, sha, split_names(args.filter), split_names(args.playmode), args.bake))
         say(f"[묶음] {args.who} 올림: {branch} {sha[:8]}")
         sys.stdout.flush()
         if args.no_wait:
@@ -869,42 +888,102 @@ def wait_result(root: Path, args: argparse.Namespace, sha: str, base: str, confi
     return None
 
 
+def wanted_slots(root: Path, args: argparse.Namespace) -> list[str]:
+    """새로 잡을 수 있는 자리(앞에서부터). --slots로 직접 줘도 설정에서 빠진 자리는 잡지 않는다."""
+    given = split_names(args.slots)
+    if given == [MAIN_SLOT]:
+        return given
+    configured = settings.pool_slots(root)
+    outside = [s for s in given if s != MAIN_SLOT and s not in configured]
+    if outside:
+        raise settings.SettingError(f"{', '.join(outside)}은 설정 밖의 자리라 새로 잡지 않음. 지금 자리: {', '.join(configured)}(설정 editors.pool)")
+    return given or configured
+
+
+def why_waiting(root: Path, slots: list[str], who: str) -> str:
+    """지금 못 잡는 이유(자리마다 하나). 자리는 비었는데 앞사람이 있으면 앞사람."""
+    reasons = []
+    for slot in slots:
+        lock, tree = pool_paths(root, slot)
+        if not tree.exists():
+            reasons.append(f"{slot} 워크트리 없음")
+        elif lock.exists():
+            reasons.append(f"{slot} 사용 중({read_lock(lock)[0]})")
+        elif slot == MAIN_SLOT and (changed := tracked_changes(tree)):
+            reasons.append(f"main에 커밋 안 한 파일 {changed}개가 있음(커밋하거나 되돌리면 잡음)")
+    waiting = [w for w, _ in read_queue(root)]
+    if slots != [MAIN_SLOT] and waiting and waiting[0] != who:
+        reasons.append(f"앞 차례 {waiting[0]}")
+    return ", ".join(reasons)
+
+
+def slot_state(root: Path, slot: str) -> str:
+    lock, tree = pool_paths(root, slot)
+    waiting = [w for w, _ in read_queue(root)]
+    if lock.exists():
+        who, when = read_lock(lock)
+        age = age_minutes(when)
+        state = f"{who} 사용 중" + (f" ({age:.0f}분째)" if age is not None else "")
+        if age is not None and age >= LONG_HOLD_MINUTES:
+            state += f" ⚠ {LONG_HOLD_MINUTES}분 넘음 — 테스트가 도는지 {who}에게 확인, 안 쓰면 free"
+        if who in waiting:
+            state += " ⚠ 자리를 잡은 채 줄에도 서 있음(잊은 자리)"
+        return state
+    if slot != MAIN_SLOT:
+        return "비어 있음"
+    if tree.exists() and tracked_changes(tree):
+        return "메인 작업 중(바뀐 파일 있음)"
+    return ("비어 있음 ⚠ 놀고 있음 — 메인 세션이 통합 분기 검증에 쓸 것(--who main --slots main)"
+            + (", 대기 줄이 있으니 지금" if waiting else ""))
+
+
+def show_pool(root: Path, args: argparse.Namespace) -> int:
+    slots = [s for s in wanted_slots(root, args) if s != MAIN_SLOT]
+    leftovers = [] if args.slots else leftover_slots(root, slots)
+    for slot in (*slots, *leftovers, MAIN_SLOT):
+        tree = pool_paths(root, slot)[1]
+        head = git(tree, "log", "-1", "--format=%h %s").stdout.strip() if tree.exists() else "워크트리 없음 — pool setup으로 만들 것"
+        outside = "설정 밖, 남은 자리 — " if slot in leftovers else ""
+        say(f"[풀] {slot}: {outside}{slot_state(root, slot)} | {head}")
+    say("[대기 줄] " + (" → ".join(w for w, _ in read_queue(root)) or "없음"))
+    for title, where in (("묶음 도는 중", "running"), ("다음 묶음", "inbox")):
+        names = [path.stem for path in batch.batch_dir(root, where).glob("*.json")]
+        if names:
+            say(f"[{title}] {', '.join(names)}")
+    say(heavy.describe())
+    return 0
+
+
+def setup_pool(root: Path) -> int:
+    """모자란 자리의 워크트리만 만든다. 있는 자리는 건드리지 않고, 에디터 켜기와 남은 자리 지우기는 안내만 한다."""
+    slots = settings.pool_slots(root)
+    code = 0
+    for slot in slots:
+        tree = pool_paths(root, slot)[1]
+        if tree.exists():
+            say(f"[풀] {slot}: 이미 있음({tree})")
+            continue
+        made = git(root, "worktree", "add", "-q", "--detach", str(tree), settings.source(root))
+        if made.returncode != 0:
+            say(f"[실패] {slot}: {made.stderr.strip()}")
+            code = 1
+            continue
+        say(f"[풀] {slot}: 만듦({tree})")
+        say(f"  첫 가져오기를 줄이려면 닫혀 있는 워크트리의 Library를 복사한 뒤 켠다: unity open \"{tree}\"")
+    for slot in leftover_slots(root, slots):
+        tree = pool_paths(root, slot)[1]
+        say(f"[풀] {slot}: 설정 밖, 남은 자리. 쓰는 사람이 풀면 에디터를 닫고(unity close) 지운다: git worktree remove \"{tree}\"")
+    return code
+
+
 def cmd_pool(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     if getattr(args, "wait_minutes", 0) is None:
         args.wait_minutes = 240 if args.action == "submit" else 60
-    slots = [s.strip() for s in args.slots.split(",") if s.strip()]
-    # 잡기만 --slots 순서를 따른다. 보기·풀기·떠나기는 기본에서 빠진 main 자리도 본다(메인 세션이 --slots main으로 잡은 자리).
-    if args.action != "take" and MAIN_SLOT not in slots:
-        slots.append(MAIN_SLOT)
     if args.action == "show":
-        for slot in slots:
-            lock, tree = pool_paths(root, slot)
-            state = "비어 있음"
-            if lock.exists():
-                who, when = read_lock(lock)
-                age = age_minutes(when)
-                state = f"{who} 사용 중" + (f" ({age:.0f}분째)" if age is not None else "")
-                if age is not None and age >= LONG_HOLD_MINUTES:
-                    state += f" ⚠ {LONG_HOLD_MINUTES}분 넘음 — 테스트가 도는지 {who}에게 확인, 안 쓰면 free"
-                if who in [w for w, _ in read_queue(root)]:
-                    state += " ⚠ 자리를 잡은 채 줄에도 서 있음(잊은 자리)"
-            elif slot == MAIN_SLOT and tree.exists() and tracked_changes(tree):
-                state = "메인 작업 중(바뀐 파일 있음)"
-            elif slot == MAIN_SLOT:
-                state += " ⚠ 놀고 있음 — 메인 세션이 통합 분기 검증에 쓸 것(--who main --slots main)"
-                if read_queue(root):
-                    state += ", 대기 줄이 있으니 지금"
-            head = git(tree, "log", "-1", "--format=%h %s").stdout.strip() if tree.exists() else "워크트리 없음"
-            say(f"[풀] {slot}: {state} | {head}")
-        waiting = [w for w, _ in read_queue(root)]
-        say("[대기 줄] " + (" → ".join(waiting) if waiting else "없음"))
-        for title, where in (("묶음 도는 중", "running"), ("다음 묶음", "inbox")):
-            names = [path.stem for path in batch.batch_dir(root, where).glob("*.json")]
-            if names:
-                say(f"[{title}] {', '.join(names)}")
-        say(heavy.describe())
-        return 0
+        return show_pool(root, args)
+    if args.action == "setup":
+        return setup_pool(root)
     if args.action == "stats":
         say(pool_log.stats(root, args.day or f"{datetime.now():%Y-%m-%d}"))
         return 0
@@ -916,15 +995,15 @@ def cmd_pool(args: argparse.Namespace) -> int:
         say(f"[대기 줄] {args.who} 빠짐")
         return 0
     if args.action == "test":
-        return run_pool_test(root, slots, args.who, args.test_args or "", args.branch)
+        return run_pool_test(root, held_slots(root, args.slots), args.who, args.test_args or "", args.branch)
     if args.action == "submit":
         return cmd_submit(root, args)
     if args.action == "wait":
         return wait_for_slot(args)
     if args.action == "free":
-        for slot in slots:
+        for slot in held_slots(root, args.slots):
             lock, _ = pool_paths(root, slot)
-            if lock.exists() and read_lock(lock)[0] == args.who:
+            if read_lock(lock)[0] == args.who:
                 reason = free_slot(root, slot)
                 if reason:
                     say(f"[실패] {reason}")
@@ -936,9 +1015,10 @@ def cmd_pool(args: argparse.Namespace) -> int:
         say(f"[풀] {args.who}가 잡은 자리가 없습니다")
         return 0
     # take: 이미 잡은 자리가 있으면 줄에 서지 않고 그 자리를 쓴다(잊고 줄 서면 자리가 논다, 2026-12-12 main)
-    for slot in slots:
+    given = split_names(args.slots)
+    for slot in held_slots(root):
         lock, tree = pool_paths(root, slot)
-        if lock.exists() and read_lock(lock)[0] == args.who:
+        if (slot in given if given else slot != MAIN_SLOT) and read_lock(lock)[0] == args.who:
             leave_queue(root, args.who)
             if args.branch:
                 blocked = blank_editor_scene(tree)
@@ -952,12 +1032,15 @@ def cmd_pool(args: argparse.Namespace) -> int:
                 lock.with_suffix(".branch").write_text(args.branch, encoding="utf-8")
             say(f"[풀] {args.who}는 이미 {slot}을 잡고 있습니다. 거기서 테스트: {tree} (끝나면 crew.py pool free --who {args.who})")
             return 0
+    slots = wanted_slots(root, args)
     # take: 줄 앞사람이 먼저
-    if args.first:
+    # 대기 줄은 공용 자리를 기다리는 줄. 메인 자리만 기다리는 이름이 줄에 있으면 빈 풀 자리를 아무도 못 잡는다.
+    main_only = slots == [MAIN_SLOT]
+    if main_only:
+        leave_queue(root, args.who)
+    elif args.first:
         join_queue(root, args.who, first=True)
     waiting = [w for w, _ in read_queue(root)]
-    # 대기 줄은 공용 자리(pool_a·pool_b)를 기다리는 줄. 메인 전용 자리만 잡을 때는 줄을 서지 않는다.
-    main_only = slots == [MAIN_SLOT]
     if waiting and waiting[0] != args.who and not main_only:
         place = join_queue(root, args.who)
         say(f"[대기] 앞에 {waiting[0]}가 있습니다. {args.who}는 {place}번째. 코드·문서를 쓰다가 몇 분 뒤 다시 take")
@@ -976,8 +1059,12 @@ def cmd_pool(args: argparse.Namespace) -> int:
         say(f"테스트는 열린 에디터에 보낸다(unity test 일괄 실행은 열린 에디터와 충돌): {tree} (끝나면 crew.py pool free --who {args.who})")
         announce(root, f"풀 {slot}: {args.who} 사용 시작" + (f"({args.branch})" if args.branch else ""))
         return 0
+    reason = why_waiting(root, slots, args.who)
+    if main_only:
+        say(f"[대기] {reason}. 메인 자리는 줄이 없으니 pool wait로 기다릴 것")
+        return 1
     place = join_queue(root, args.who)
-    say(f"[대기] 빈 자리가 없습니다. {args.who}는 대기 줄 {place}번째. 에디터를 새로 켜지 말고 코드·문서를 쓰다가 몇 분 뒤 다시 take")
+    say(f"[대기] 빈 자리가 없습니다({reason}). {args.who}는 대기 줄 {place}번째. 에디터를 새로 켜지 말고 코드·문서를 쓰다가 몇 분 뒤 다시 take")
     return 1
 
 
@@ -1063,12 +1150,12 @@ def build_parser() -> argparse.ArgumentParser:
     tree.set_defaults(func=cmd_worktree)
 
     pool = sub.add_parser("pool")
-    pool.add_argument("action", choices=["submit", "stats", "take", "free", "show", "leave", "test", "wait"])
+    pool.add_argument("action", choices=["submit", "setup", "stats", "take", "free", "show", "leave", "test", "wait"])
     pool.add_argument("--wait-minutes", type=float, help="wait·submit: 이 시간 안에 안 되면 끝냄(기본 wait 60분, submit 240분)")
     pool.add_argument("--poll-seconds", type=float, default=30, help="wait: 다시 볼 간격(사람·AI 턴이 아니라 이 스크립트가 봄)")
     pool.add_argument("--test-args", help='test에서 unity test에 넘길 인자, 예: "--mode editor --filter UiFinish,ShopRules"(쉼표로 여러 개, 새로 고침은 한 번)')
     pool.add_argument("--root", required=True)
-    pool.add_argument("--slots", default="pool_a,pool_b", help="앞에서부터 잡음. 저장소 폴더(main)는 패널 원본이라 기본에서 뺌(2026-12-13), 메인 세션만 --slots main으로 씀")
+    pool.add_argument("--slots", help="앞에서부터 잡음(기본 설정 editors.pool만큼). 저장소 폴더(main)는 패널 원본이라 기본에서 뺌(2026-12-13), 메인 세션만 --slots main으로 씀")
     pool.add_argument("--who")
     pool.add_argument("--first", action="store_true", help="대기 줄 맨 앞에 선다(사용자 확인 같은 급한 일, 메인 세션만)")
     pool.add_argument("--filter", default="", help="submit: 내 분기가 책임지는 시험 이름(쉼표로 여러 개). 실패가 누구 것인지 가리는 데 쓴다. 전체 EditMode는 늘 돈다")
@@ -1079,7 +1166,8 @@ def build_parser() -> argparse.ArgumentParser:
     pool.add_argument("--branch", help="submit·take·test: 분기(submit은 기본 현재 분기). 그 자리 워크트리에 꺼낼 브랜치·커밋(커밋된 것만 테스트됨)")
     pool.set_defaults(func=cmd_pool)
 
-    heavy_run = sub.add_parser("heavy", usage="crew.py heavy [--who 이름] -- <명령>")
+    heavy_run = sub.add_parser("heavy", usage="crew.py heavy [--who 이름] [--root 저장소] -- <명령>")
+    heavy_run.add_argument("--root", help="개수를 읽을 프로젝트(기본 지금 폴더의 저장소). 설정이 없는 저장소에서 부를 때 준다")
     heavy_run.add_argument("--who", help="줄에 보일 이름(기본 현재 분기)")
     heavy_run.set_defaults(func=cmd_heavy)
 
@@ -1104,7 +1192,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "worktree" and args.action == "rename" and not args.role:
         say("[실패] rename에는 역할 이름이 필요합니다")
         return 2
-    return args.func(args)
+    try:
+        return args.func(args)
+    except settings.SettingError as problem:
+        say(f"[실패] {problem}")
+        return 2
 
 
 if __name__ == "__main__":

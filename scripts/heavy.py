@@ -1,6 +1,6 @@
-"""무거운 시험을 컴퓨터 전체에서 하나씩만 돌린다(crew.py heavy). 표준 라이브러리만 사용.
+"""무거운 시험을 컴퓨터 전체에서 정한 개수만 돌린다(crew.py heavy). 표준 라이브러리만 사용.
 
-온 순서대로 번호표를 뽑고, 맨 앞이며 묶음의 PlayMode 시험이 없을 때 시작한다. 번호표는 운영체제 잠금으로 쥐므로
+온 순서대로 번호표를 뽑고, 빈 자리가 있으며 묶음의 PlayMode 시험이 없을 때 시작한다. 자리마다 쓰는 스레드가 달라 서로 겹치지 않는다. 번호표는 운영체제 잠금으로 쥐므로
 주인 프로세스가 죽으면 저절로 사라진다. 명령과 그 자식은 Windows 작업 개체(Job Object)에 묶어 스레드 수와 우선순위를
 누르고, 주인이 죽거나 명령이 끝나면 남은 자식까지 함께 끝낸다.
 """
@@ -14,10 +14,12 @@ import os
 import shutil
 import subprocess
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import IO, Callable, Iterator
 
+from settings import SettingError
 from shine_files import locked, try_lock
 
 FOLDER_ENV = "DRAGON_SHINE_HEAVY_DIR"  # 시험에서 진짜 줄과 섞이지 않게 바꾸는 자리
@@ -58,9 +60,17 @@ def live(kind: str) -> list[tuple[Path, dict]]:
     return found
 
 
+@dataclass
+class Limit:
+    """한 번에 돌 개수와 하나가 쓸 스레드 수(설정 heavy)."""
+
+    slots: int
+    threads: int
+
+
 class Ticket:
-    def __init__(self, kind: str, who: str, what: str) -> None:
-        self.info = {"who": who, "what": what, "pid": os.getpid(), "since": f"{datetime.now():%Y-%m-%dT%H:%M:%S}", "running": False}
+    def __init__(self, kind: str, who: str, what: str, slots: int = 1) -> None:
+        self.info = {"who": who, "what": what, "pid": os.getpid(), "since": f"{datetime.now():%Y-%m-%dT%H:%M:%S}", "running": False, "slots": slots}
         with locked(folder() / "state"):
             taken = live(kind)
             number = int(taken[-1][0].stem) + 1 if taken else 1
@@ -79,9 +89,12 @@ class Ticket:
     def start(self) -> str:
         """시작할 수 있으면 '도는 중'으로 적고 빈 글, 아니면 기다리는 이유."""
         with locked(folder() / "state"):
-            reason = blocked_by(self.path, live(QUEUE), live(PLAY))
+            queue = live(QUEUE)
+            reason = blocked_by(self.path, queue, live(PLAY))
             if not reason:
-                self.info.update(running=True, since=f"{datetime.now():%Y-%m-%dT%H:%M:%S}")
+                taken = {info["lane"] for _, info in queue if info["running"]}
+                lane = min(set(range(self.info["slots"])) - taken)
+                self.info.update(running=True, lane=lane, since=f"{datetime.now():%Y-%m-%dT%H:%M:%S}")
                 self.write()
             return reason
 
@@ -92,9 +105,11 @@ class Ticket:
 
 
 def blocked_by(path: Path, queue: list[tuple[Path, dict]], plays: list[tuple[Path, dict]]) -> str:
-    ahead = [info["who"] for other, info in queue if other < path]
-    if ahead:
-        return f"앞에 {', '.join(ahead)}"
+    ahead = [info for other, info in queue if other < path]
+    slots = next(info["slots"] for other, info in queue if other == path)
+    running = sum(info["running"] for _, info in queue)
+    if running >= slots or not all(info["running"] for info in ahead):
+        return f"앞에 {', '.join(info['who'] for info in ahead)}"
     return f"{plays[0][1]['who']}의 PlayMode 시험이 끝나야 함" if plays else ""
 
 
@@ -114,35 +129,36 @@ def describe() -> str:
         queue, plays = live(QUEUE), live(PLAY)
     running = [info for _, info in queue if info["running"]]
     waiting = [f"{info['who']}({blocked_by(path, queue, plays)})" for path, info in queue if not info["running"]]
-    now = "없음"
-    if running:
-        minutes = (datetime.now() - datetime.fromisoformat(running[0]["since"])).total_seconds() / 60
-        now = f"{running[0]['who']} {minutes:.0f}분째 `{running[0]['what'][:60]}`"
-    return f"[무거운 시험] 도는 중: {now} | 기다림: " + (" → ".join(waiting) or "없음")
+    now = [f"{info['who']} {(datetime.now() - datetime.fromisoformat(info['since'])).total_seconds() / 60:.0f}분째 `{info['what'][:60]}`" for info in running]
+    return f"[무거운 시험] 도는 중: {', '.join(now) or '없음'} | 기다림: " + (" → ".join(waiting) or "없음")
 
 
 # ---------- 자리 ----------
 class Seat:
-    def __init__(self, ticket: str, waited: float) -> None:
-        self.ticket, self.waited = ticket, waited
+    def __init__(self, ticket: str, waited: float, threads: int) -> None:
+        self.ticket, self.waited, self.threads = ticket, waited, threads
 
-    def run(self, command: list[str], cwd: Path, threads: int | None, out: IO | None = None) -> int:
+    def run(self, command: list[str], cwd: Path, out: IO | None = None) -> int:
         """명령을 제한 안에서 돌리고 종료 코드를 돌려준다. out을 주면 나온 글을 거기에 모은다."""
         env = {**os.environ, **CHILD_ENV, TICKET_ENV: self.ticket}
         program = [shutil.which(command[0]) or command[0], *command[1:]]
-        with started(program, threads, cwd=cwd, env=env, stdout=out, stderr=subprocess.STDOUT if out else None) as child:
+        with started(program, self.threads, cwd=cwd, env=env, stdout=out, stderr=subprocess.STDOUT if out else None) as child:
             code = child.wait()
         return code - (1 << 32) if code >= 1 << 31 else code  # sys.exit는 부호 있는 수만 그대로 넘긴다
 
 
 @contextlib.contextmanager
-def seat(who: str, what: str, say: Callable[[str], None]) -> Iterator[Seat]:
-    """차례가 올 때까지 기다렸다가 자리를 준다. 이미 자리 안이면 자기 자신을 기다리지 않고 바로 준다."""
+def seat(who: str, what: str, limit: Callable[[], Limit], say: Callable[[str], None]) -> Iterator[Seat]:
+    """차례가 올 때까지 기다렸다가 자리를 준다. 이미 자리 안이면 자기 자신을 기다리지 않고 그 자리의 스레드를 그대로 쓴다."""
     outer = os.environ.get(TICKET_ENV)
     if outer and is_held(Path(outer)):
-        yield Seat(outer, 0)
+        yield Seat(outer, 0, my_threads())
         return
-    ticket = Ticket(QUEUE, who, what)
+    wanted, mine = limit(), my_threads()
+    if wanted.slots * wanted.threads > mine.bit_count():
+        raise SettingError(f"무거운 시험 {wanted.slots}개 × 스레드 {wanted.threads}개가 이 컴퓨터의 스레드 {mine.bit_count()}개보다 많음. "
+                         'shine.config.json의 "heavy" 칸에서 slots나 threads를 줄일 것')
+    ticket = Ticket(QUEUE, who, what, wanted.slots)
     try:
         begun, told = time.monotonic(), ""
         while reason := ticket.start():
@@ -150,16 +166,16 @@ def seat(who: str, what: str, say: Callable[[str], None]) -> Iterator[Seat]:
                 say(f"[무거운 시험] 기다림: {reason}")
                 told = reason
             time.sleep(POLL_SECONDS)
-        yield Seat(str(ticket.path), time.monotonic() - begun if told else 0)
+        yield Seat(str(ticket.path), time.monotonic() - begun if told else 0, lane_threads(mine, wanted.threads, ticket.info["lane"]))
     finally:
         ticket.drop()
 
 
 # ---------- 제한 ----------
-def pick_threads(available: int, count: int | None) -> int:
-    """쓸 수 있는 스레드 비트 가운데 뒤에서부터 count개. 앞쪽 코어는 에디터와 시스템 몫으로 비워 둔다."""
-    bits = [bit for bit in range(available.bit_length()) if available >> bit & 1]
-    return sum(1 << bit for bit in (bits[-count:] if count else bits))
+def lane_threads(available: int, count: int, lane: int) -> int:
+    """lane번째 자리가 쓸 스레드 비트. 뒤에서부터 count개씩 나눠 겹치지 않게 하고, 앞쪽 코어는 에디터와 시스템 몫으로 비워 둔다."""
+    bits = [bit for bit in reversed(range(available.bit_length())) if available >> bit & 1]
+    return sum(1 << bit for bit in bits[lane * count:(lane + 1) * count])
 
 
 if os.name == "nt":
@@ -191,16 +207,19 @@ if os.name == "nt":
         if not done:
             raise ctypes.WinError(ctypes.get_last_error())
 
+    def my_threads() -> int:
+        mine, system = ctypes.c_size_t(), ctypes.c_size_t()
+        _check(_kernel.GetProcessAffinityMask(_kernel.GetCurrentProcess(), ctypes.byref(mine), ctypes.byref(system)))
+        return mine.value
+
     @contextlib.contextmanager
-    def started(program: list[str], threads: int | None, **options) -> Iterator[subprocess.Popen]:
+    def started(program: list[str], threads: int, **options) -> Iterator[subprocess.Popen]:
         job = _kernel.CreateJobObjectW(None, None)
         _check(job)
         try:
-            mine, system = ctypes.c_size_t(), ctypes.c_size_t()
-            _check(_kernel.GetProcessAffinityMask(_kernel.GetCurrentProcess(), ctypes.byref(mine), ctypes.byref(system)))
             limits = _Extended()
             limits.basic.flags = LIMIT_AFFINITY | LIMIT_PRIORITY | KILL_ON_CLOSE
-            limits.basic.affinity = pick_threads(mine.value, threads)
+            limits.basic.affinity = threads
             limits.basic.priority = BELOW_NORMAL
             _check(_kernel.SetInformationJobObject(job, EXTENDED_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits)))
             # 멈춘 채로 만들어 묶은 뒤 풀어야, 묶기 전에 자식을 낳아 빠져나가지 못한다
@@ -217,12 +236,17 @@ if os.name == "nt":
 else:
     import signal
 
+    def my_threads() -> int:
+        if hasattr(os, "sched_getaffinity"):
+            return sum(1 << bit for bit in os.sched_getaffinity(0))
+        return (1 << (os.cpu_count() or 1)) - 1
+
     @contextlib.contextmanager
-    def started(program: list[str], threads: int | None, **options) -> Iterator[subprocess.Popen]:
+    def started(program: list[str], threads: int, **options) -> Iterator[subprocess.Popen]:
         def limit() -> None:
             os.nice(5)
-            if threads and hasattr(os, "sched_setaffinity"):
-                os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[-threads:])
+            if hasattr(os, "sched_setaffinity"):
+                os.sched_setaffinity(0, [bit for bit in range(threads.bit_length()) if threads >> bit & 1])
 
         child = subprocess.Popen(program, preexec_fn=limit, start_new_session=True, **options)
         try:
