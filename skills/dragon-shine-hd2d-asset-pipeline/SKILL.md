@@ -65,7 +65,7 @@ description: 유니티 2D 도트 그림과 이펙트(VFX)를 만들어 넣는 �
 ## 4. 금지
 캐릭터 동작 없이 이펙트부터 만들기(3-1장), 발사체를 동작 그림에 그려 넣기, 이펙트 직접 `Instantiate`, 스프라이트에 HDR 색, Bilinear 필터, 규격 밖 캔버스 크기.
 
-## 5. aseprite MCP로 작업하기
-- 연결: `.mcp.json`에 `uvx --with "mcp<2" aseprite-live-mcp`(mcp 2.x에서 서버가 죽음).
-- **헤드리스**: 모든 도구에 `file`(작업할 `.aseprite` 경로)을 넘긴다. 작업 파일은 임시 폴더에, 결과만 `Assets`에. `status`가 `backend: headless`, `exists: true`면 정상.
-- 순서: `status` → `create_sprite`(규격 크기) → `load_palette` → 그리기 → `save_sprite` → 유니티 임포트 → 임포트 규격 테스트.
+## 5. Aseprite로 작업하기
+- **명령으로만 쓴다:** `Aseprite.exe -b ...`(내보내기 `-b <파일> --save-as <결과>`, 그리기·마감 `-b --script <도구>.lua`). 부를 때만 켜졌다 꺼진다. 연결 프로그램(aseprite MCP)은 세션마다 5개씩 떠 있어 쓰지 않는다(dragon-shine-editor-pool 2-3장).
+- 작업 파일은 임시 폴더에, 결과만 `Assets`에.
+- 순서: 규격 크기로 새 파일 → 프로젝트 팔레트 → 그리기(루아 스크립트) → `.aseprite`로 저장 → 유니티 임포트 → 임포트 규격 테스트.
