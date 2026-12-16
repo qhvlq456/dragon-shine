@@ -188,9 +188,9 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(self.synced_step(), "할 일", "빈 분기는 합쳐진 것이 아님")
         sha = self.work_on("job")
         self.assertEqual(self.synced_step(), "만드는 중")
-        batch.finish(self.root, batch.Submission("lead_ui", "job", sha), batch.Outcome("실패"))
+        batch.finish(self.root, "pool_a", batch.Submission("lead_ui", "job", sha), batch.Outcome("실패"))
         self.assertEqual(self.synced_step(), "만드는 중")
-        batch.finish(self.root, batch.Submission("lead_ui", "job", sha), batch.Outcome("통과"))
+        batch.finish(self.root, "pool_a", batch.Submission("lead_ui", "job", sha), batch.Outcome("통과"))
         self.assertEqual(self.synced_step(), "시험 통과")
         self.merge_into_mix("job")
         git(self.root, "branch", "-D", "job")
@@ -206,7 +206,7 @@ class BoardTests(unittest.TestCase):
         git(self.root, "merge", "-q", "--no-ff", "-m", "묶음", "job")
         sha = git(self.root, "rev-parse", "HEAD")
         git(self.root, "checkout", "-q", "main")
-        batch.finish(self.root, batch.Submission("lead_ui", "bundle", sha), batch.Outcome("통과"))
+        batch.finish(self.root, "pool_a", batch.Submission("lead_ui", "bundle", sha), batch.Outcome("통과"))
         self.assertEqual(self.synced_step(), "시험 통과")
 
     def test_sync_catches_work_merged_between_two_looks(self) -> None:
