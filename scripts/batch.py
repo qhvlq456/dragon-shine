@@ -278,12 +278,16 @@ class Batch:
         self.wipe()
         must(self.tree, "checkout", "-q", "--detach", self.base, undo=self.wipe)
         merged = []
+        self.rebake = False
         for sub in subs:
             done = git(self.tree, "merge", "-q", "--no-ff", "-m", f"합침(묶음): {sub.branch}", sub.sha, undo=self.wipe)
             if done.returncode == 0:
                 merged.append(sub)
                 continue
             files = must(self.tree, "diff", "--name-only", "--diff-filter=U").splitlines()
+            if files and self.config.get("bake") and self.keep_generated(files):
+                merged.append(sub)
+                continue
             self.wipe()
             if not drop_conflicts:
                 continue
@@ -292,6 +296,20 @@ class Batch:
             else:
                 self.out[sub.who] = Outcome("오류", f"합치지 못함. 그대로 다시 올릴 것: {done.stderr.strip()[-200:]}")
         return merged
+
+    def keep_generated(self, files: list[str]) -> bool:
+        """구운 파일끼리만 부딪혔으면 앞쪽 것을 두고 다시 굽는다(손으로 합치지 않음). 원본이 하나라도 있으면 False."""
+        if not all(any(fnmatch.fnmatch(f, pattern) for pattern in self.config.get("generated", [])) for f in files):
+            return False
+        for path in files:
+            if git(self.tree, "checkout", "--ours", "--", path).returncode == 0:
+                must(self.tree, "add", "--", path)
+            else:
+                must(self.tree, "rm", "-q", "--", path)
+        must(self.tree, "commit", "-q", "--no-edit")
+        self.rebake = True
+        self.note.append(f"구운 파일 {len(files)}개가 부딪혀 다시 구움")
+        return True
 
     def commit_generated(self, baked: bool) -> None:
         """에디터가 만든 파일을 묶음 커밋에 넣는다. 굽지 않았으면 새 .meta만."""
@@ -313,7 +331,7 @@ class Batch:
         problem = self.editor.prepare()
         if problem:
             return problem
-        baked = any(s.bake for s in subs) and bool(self.config.get("bake"))
+        baked = (self.rebake or any(s.bake for s in subs)) and bool(self.config.get("bake"))
         if baked:
             problem = self.editor.bake(self.config["bake"])
             if problem:
@@ -376,7 +394,7 @@ class Batch:
         if not subs:
             return
         known = read_passed(self.root).get(content_key(self.tree, "HEAD", paths))
-        if known and not any(s.bake or s.playmode for s in subs):
+        if known and not self.rebake and not any(s.bake or s.playmode for s in subs):
             self.note.append(f"같은 내용이 이미 전체 통과({known['at']})라 다시 돌리지 않음")
             return self.accept(subs, known["total"])
         source_key = content_key(self.tree, "HEAD", paths)

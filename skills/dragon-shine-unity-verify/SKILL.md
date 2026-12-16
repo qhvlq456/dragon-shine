@@ -9,6 +9,7 @@ description: 컴파일과 유니티 테스트를 돌리고 증거를 남긴다. 
 > **프로젝트 값:** 경로·예산·시나리오·아트 규격은 프로젝트의 `docs/UNITY_PROFILE.md`(설정 `unityProfile`로 변경)와 규칙 문서(`CLAUDE.md`·`AGENTS.md`)가 이 스킬보다 우선한다. 없으면 아래 기본값으로 진행하고, 코드에서 알아낸 값으로 프로필을 만들어 둔다.
 
 ## 0. 도구 고르기 (위에서부터 되는 것)
+0. 에디터 풀을 쓰는 프로젝트(`shine.config.json`에 `batch`가 있음) → **`crew.py pool submit`**(dragon-shine-editor-pool 1장). 아래 1·2장은 풀이 없는 프로젝트용이다.
 1. 에디터가 열려 있고 `unity` CLI가 있다 → 1장. 2. CLI가 없고 유니티 MCP가 있다 → 같은 순서를 MCP 도구로. 3. 에디터를 열 수 없다(CI 등) → 2장.
 - 유니티 버전은 `ProjectSettings/ProjectVersion.txt`, 프로젝트 루트는 `Assets`와 `ProjectSettings`가 있는 폴더다.
 - 테스트가 하나도 없는 프로젝트면 컴파일 오류 0만 확인하고 "테스트 없음"이라고 적는다(통과라고 쓰지 않는다).
@@ -27,16 +28,13 @@ unity command console get --caller plugin --skill dragon-shine-unity-verify -- -
 - `STATUS_PIPELINE_LOAD_PENDING`이면 사용자에게 유니티 창을 한 번 클릭해 달라고 한다.
 - 무엇을 어디까지 돌릴지는 5장.
 - **기다리기:** `tail -f /dev/null`·`sleep infinity` 금지(bash·tail·콘솔 창 호스트가 쌓임, 훅이 막음). `unity status --until-ready`나 `timeout 초 unity …` 상태 조회를 쓰고, 몇 초 쉬기는 `python -c "import time; time.sleep(5)"`.
-- **자주 틀리는 명령(2026-12-15 하루에 다 겪음):**
+- **자주 틀리는 명령:**
   - 에디터가 열려 있으면 `unity test`(배치)는 "이미 열려 있음"으로 끝난다(종료 6). 열린 에디터에는 `unity command test run ... --project-path <경로>`를 쓴다.
   - `--filter`는 테스트 이름과 정확히 같아야 한다. 묶음은 `Namespace.Fixture`처럼 쓴다. `A|B` 정규식은 "No tests matched"(종료 2)로 끝난다.
   - 메뉴 실행 명령(`editor.menu`)은 없다. `unity command script eval --code 'return UnityEditor.EditorApplication.ExecuteMenuItem("메뉴 경로").ToString();'`를 쓴다.
   - 여는 명령은 `unity open <경로> --until-ready --timeout <초>`다(`--wait-until-ready`는 없다).
   - 결과 표는 텍스트다. 수는 `awk '$2=="Passed"'`·`awk '$2=="Failed"'`로 센다.
 - **끝나면 정리:** 안 쓰는 bash·tail·콘솔 창 호스트를 남기지 않는다. `python <dragon-shine-planning 폴더>/guard/process_guard.py clean`(훅이 자동으로도 함).
-
-## 1-1. 워크트리로 나눠 일할 때
-배치 모드는 매번 유니티를 새로 띄워 느리다(큰 프로젝트는 10분 이상). 각 세션이 **자기 워크트리로 에디터를 한 번 열어 두고**(`unity open --project-path <워크트리>` 또는 Unity Hub) 1장 방법을 쓴다.
 
 ## 2. 배치 모드 (CI 또는 에디터를 열 수 없을 때만)
 같은 프로젝트를 연 에디터가 있으면 잠금 때문에 실패한다.
