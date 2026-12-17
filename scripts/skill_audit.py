@@ -226,7 +226,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--catalog", action="store_true")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="프로젝트 루트(shine.config.json의 ownSkills를 읽음)")
     args = parser.parse_args(argv)
-    dirs = args.dirs or [args.root / d for d in DEFAULT_DIRS]
+    dirs = args.dirs or [d for d in (*(args.root / d for d in DEFAULT_DIRS), Path.home() / ".claude" / "skills") if d.is_dir()]
     own = own_patterns(args.root)
     if not own:
         print('(shine.config.json에 "ownSkills"가 없어 내 스킬을 구분하지 않습니다)')

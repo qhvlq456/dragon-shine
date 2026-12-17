@@ -1,3 +1,4 @@
+import datetime
 import importlib.util
 import json
 import os
@@ -39,6 +40,24 @@ class TokenReportTests(unittest.TestCase):
             _, usages, seen = report.read(path, report.stamp("2026-01-01T12:00:00Z"))
         self.assertEqual([use(2)], usages)
         self.assertEqual((1, 1, 1), (seen["긴 결과"], seen["그림"], seen["세션 메시지"]))
+
+
+    def test_counts_tools_per_request_and_results_over_the_rule(self):
+        def line(kind, content, **more):
+            return json.dumps({"timestamp": "2026-01-02T00:00:00Z", "type": kind, "message": {"content": content, **more}})
+        tool = [{"type": "tool_use", "name": "x"}]
+        rows = [line("assistant", tool, id="a", usage=use(1)), line("assistant", tool, id="a", usage=use(1)),
+                line("user", [{"type": "tool_result", "content": "a" * (report.RULE + 1)}]),
+                line("user", [{"type": "tool_result", "content": "a" * report.RULE}])]
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "x.jsonl")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("\n".join(rows))
+            _, usages, seen = report.read(path, 0)
+        self.assertEqual((1, 2, 2, 1), (len(usages), seen["도구"], seen["결과"], seen["규칙 넘김"]))
+        at = datetime.datetime(2026, 1, 2)
+        cells = report.day_row(at, at, len(usages), report.weigh(usages)[0], seen).split(",")
+        self.assertEqual((16, "2026-01-02", "2.0", "50%"), (len(cells), cells[0], cells[12], cells[13]))
 
 
 if __name__ == "__main__":

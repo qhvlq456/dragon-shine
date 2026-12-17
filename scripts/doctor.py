@@ -167,7 +167,7 @@ def check_pane_copies(report: Report, mods: Path | None = None) -> None:
 def check_language_guard(report: Report) -> None:
     settings = Path.home() / ".claude" / "settings.json"
     text = settings.read_text(encoding="utf-8") if settings.is_file() else ""
-    if "dragon-shine-language-guard" in text:
+    if "language_guard.py" in text:
         report.ok("언어 지킴이 훅 설치됨(~/.claude/settings.json)")
         return
     report.warn("언어 지킴이 훅 없음 — Claude Code가 진행 안내를 영어로 흘려도 막지 못함",

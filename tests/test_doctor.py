@@ -7,10 +7,27 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import doctor  # noqa: E402
+
+
+class GuardHooks(unittest.TestCase):
+    def check(self, text):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        (home / ".claude").mkdir()
+        (home / ".claude" / "settings.json").write_text(text, encoding="utf-8")
+        report = doctor.Report()
+        with mock.patch.object(doctor.Path, "home", return_value=home), contextlib.redirect_stdout(io.StringIO()) as out:
+            doctor.check_language_guard(report)
+        return out.getvalue()
+
+    def test_language_guard_is_found_by_its_script_name(self):
+        self.assertIn("통과", self.check('{"command": "python C:/x/guard/language_guard.py check --lang ko"}'))
+        self.assertIn("경고", self.check("{}"))
 
 
 class PaneCopies(unittest.TestCase):
