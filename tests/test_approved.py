@@ -31,6 +31,18 @@ class ApprovedTests(unittest.TestCase):
         self.add(self.new)
         self.assertEqual([str(self.old)], approved.not_approved(self.root, [self.old, self.new]))
 
+    def test_lfs_pointer_is_refused_and_found(self):
+        self.old.write_bytes(b"version https://git-lfs.github.com/spec/v1\noid sha256:0\n")
+        self.assertEqual(1, len(self.add(self.old)))
+        self.assertFalse((self.root / "heroes/knight").exists())
+        self.add(self.new)
+        pointer = self.root / "heroes/knight/new.png"
+        pointer.write_bytes(self.old.read_bytes())
+        rows = approved.read_index(self.root)
+        rows[0]["sha256"] = approved.digest(pointer)
+        approved.write_index(self.root, rows)
+        self.assertEqual(1, len(approved.check(self.root)))
+
     def test_check_finds_changed_missing_and_unlisted(self):
         self.add(self.drafts)
         folder = self.root / "heroes/knight"

@@ -17,6 +17,7 @@ import shutil
 import sys
 from pathlib import Path
 
+LFS_HEAD = b"version https://git-lfs"
 INDEX = "index.csv"
 FIELDS = ["item", "file", "sha256", "why", "date"]
 TO_TRASH, ALLOW_UNDO, NO_CONFIRM, SILENT, NO_ERROR_UI, WARN_IF_NUKED = 3, 0x40, 0x10, 0x4, 0x400, 0x4000
@@ -58,6 +59,12 @@ def trash(path):
         raise OSError(f"휴지통으로 못 보냈다({failed}): {path}")
 
 
+def is_lfs_pointer(path):
+    """그림 대신 git LFS 주소표(글자 몇 줄)만 있는 파일인가."""
+    with open(path, "rb") as stream:
+        return stream.read(len(LFS_HEAD)) == LFS_HEAD
+
+
 def add(root, item, source, why, discard=trash):
     root, source = Path(root), Path(source)
     parts = item.split("/")
@@ -68,6 +75,9 @@ def add(root, item, source, why, discard=trash):
     files = [source] if source.is_file() else sorted(p for p in source.rglob("*") if p.is_file())
     if not files:
         return [f"넣을 파일이 없다: {source}"]
+    pointers = [p for p in files if is_lfs_pointer(p)]
+    if pointers:
+        return [f"실제 그림이 아니라 git LFS 주소표다(git lfs pull 뒤 다시): {p}" for p in pointers]
     target = root / item
     if target.resolve() == source.resolve() or target.resolve() in source.resolve().parents:
         return ["이미 확정본 폴더 안의 파일이다"]
@@ -100,6 +110,8 @@ def check(root):
             problems.append("빠짐: " + row["file"])
         elif digest(path) != row["sha256"]:
             problems.append("몰래 바뀜: " + row["file"])
+        elif is_lfs_pointer(path):
+            problems.append("실제 그림이 아니라 git LFS 주소표: " + row["file"])
         if not row["why"].strip():
             problems.append("근거 없음: " + row["file"])
     known = {row["file"] for row in rows} | {INDEX}
