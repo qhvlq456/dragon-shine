@@ -26,7 +26,7 @@ python <스킬 폴더>/scripts/skill_audit.py --root <프로젝트> --propose "�
 
 ## 3. 만들 때 규격
 - **위치**: 여러 프로젝트에 쓸 스킬 → 별도 저장소(예: `D:\<스킬 이름>`) + `tools/install.py`처럼 링크로 연결. 한 프로젝트 전용 → 그 프로젝트의 스킬 원본 폴더(예: `.agents/skills/`). 유니티 공용 스킬은 이 저장소의 `skills/`에 두고, 프로젝트마다 다른 값은 스킬에 적지 않고 `docs/UNITY_PROFILE.md`에 둔다(`tests/test_install.py`가 검사).
-- **이름**: `kebab-case`, 폴더 이름 = `name`. 내 스킬은 `ownSkills` 패턴에 맞춘다(예: `dragon-*`).
+- **이름**: `kebab-case`, 폴더 이름 = `name`. 내 스킬은 `ownSkills` 패턴에 맞춘다(예: `dragon-shine-*`).
 - **description**: 무엇을 하는지 한 문장 + 트리거 문구 + 하지 않는 것. AI가 이것만 보고 고르므로 겹치는 스킬과 구분되게 쓴다.
 - **본문**: 목적 → 시작할 때 → 흐름 → 규칙 → 하지 않는 것. 긴 규칙은 `references/`로 빼고 본문에서 언제 읽는지 적는다.
 - **파일 구성**: 무엇을 문서·스크립트·훅 중 어디에 둘지는 `skill-anatomy.md`를 따른다(스크립트에는 테스트, 훅에는 설치 도구).

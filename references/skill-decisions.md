@@ -7,3 +7,7 @@
 | 2026-12-11 | 어느 유니티 프로젝트에서나 쓰고 공유 | **이동·일반화** | 게임 값이 본문에 박혀 있었음 | `skills/` 5개, `tools/install.py`, `docs/UNITY_PROFILE.md` |
 | 2026-12-12 | 세션 목록에서 겹치거나 끝난 세션 정리를 스킬로 | **경계 나누기**: 규칙은 command-center 5-2에 두고 훑는 절차만 새 스킬 `dragon-shine-session-tidy` + `crew.py tidy` | 닫기 규칙은 이미 있었지만 "세션 정리"로 부를 진입점과 에디터 수 점검이 없었음 | `skills/dragon-shine-session-tidy/`, `crew.py tidy`, 테스트 2개 |
 | 2026-12-12 | 메인 폴더도 비면 풀 자리로, 줄 서서 차례로 쓰고 다른 세션에 알리는 것을 스킬로 | **새로 추가**: `dragon-shine-editor-pool` + `crew.py pool`(main 자리·대기 줄·leave·패널 알림, 잠금은 `.git/editor-pool`) | 풀 규칙이 command-center와 각 브리핑에 흩어져 세션마다 다르게 써서 자리 가로채기·놀고 있는 자리가 생김 | 스킬 1개, 테스트 3개 |
+| 2026-12-13 | 여러 분기를 합칠 때 충돌 푸는 방법을 스킬로 | **새로 추가**: `dragon-shine-merge` + `merge.py` | 충돌을 미리 보고 종류별로 푸는 절차를 맡은 스킬이 없었음 | 스킬 1개, 도구 1개, 테스트 |
+| 2026-12-15 | 자리를 비운 동안 이어서 진행 | **새로 추가**: `dragon-shine-unattended` | 마감·알림·승인 모으기·종료 순서를 맡은 스킬이 없었음. 계획과 구현은 기존 스킬을 부름 | 스킬 1개 |
+| 2026-12-17 | 씬에는 뼈대만, 부품은 프리팹과 풀로 | **새로 추가**: `dragon-shine-scene-structure` + `scene_tree.py` | 씬 계층 규격과 세는 도구가 없었음 | 스킬 1개, 도구 1개, 테스트 |
+| 2026-12-17 | 확정본과 옛 그림이 섞이지 않게 | **새로 추가**: `dragon-shine-approved-assets` + `approved.py` | 그리기 규격(hd2d)과 달리 확정 뒤의 보관·치우기를 맡은 곳이 없어 옛 그림을 본으로 쓴 일이 생김 | 스킬 1개, 도구 1개, 테스트 |

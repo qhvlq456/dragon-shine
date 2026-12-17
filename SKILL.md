@@ -1,6 +1,6 @@
 ---
 name: dragon-shine-planning
-description: 유니티 게임 계획·진행 관리 모드(어느 AI든). 마일스톤 로드맵, Phase 계획, 항목 상태(⬜/🟡/✅)와 이유, 계획 변경, 자식 세션 현황을 문서로 관리하고 패널·shine.py show로 보여 준다. "다음 뭐 해?", "이어서", "계획 세워", "로드맵", "이건 나중에", 자식 세션 보고, "메인이 지휘해", "세션 정리", "스킬 만들어줘·정리해줘"에 사용. 코드는 쓰지 않는다. 구현은 이어서 설정의 `implementSkill`(기본 dragon-shine-sdd-tdd)로 넘긴다.
+description: 유니티 게임 계획·진행 관리 모드(어느 AI든). 마일스톤 로드맵, Phase 계획, 항목 상태(⬜/🟡/✅)와 이유, 계획 변경, 자식 세션 현황을 문서로 관리하고 패널·shine.py show로 보여 준다. "다음 뭐 해?", "이어서", "계획 세워", "로드맵", "이건 나중에", 자식 세션 보고, "메인이 지휘해", "스킬 만들어줘·정리해줘"에 사용. 코드는 쓰지 않는다. 구현은 이어서 설정의 `implementSkill`(기본 dragon-shine-sdd-tdd)로 넘긴다.
 ---
 
 # dragon-shine-planning — 계획 + 진행 관리
@@ -14,14 +14,14 @@ description: 유니티 게임 계획·진행 관리 모드(어느 AI든). 마일
 |---|---|
 | `scripts/shine.py` | `show`·`check`·`now`·`log`·`session`·`board`·`init`. 표준 라이브러리만 |
 | `scripts/doctor.py`, `SETUP.md` | 세션 첫 시작, 환경 점검 |
-| `scripts/crew.py` | 세션 운영(이름 검사·에디터 차례·워크트리) |
+| `scripts/crew.py` | 세션 운영(이름 검사·에디터 풀·무거운 시험 차례·워크트리) |
 | `scripts/effect.py` | 일하는 방식을 바꾼 효과 재기(자리 시간·토큰·합쳐진 커밋) |
 | `references/auto-run.md` | 우리 스킬 공통: 알아서 진행, 추천·제안 고르기 |
 | `references/milestone-close.md` | 마일스톤이 main에 들어간 직후 정리 체크리스트(git·세션·찌꺼기·로그·기억·환경 측정) |
 | `references/flows.md` | 아래 흐름 이름에 해당할 때 |
 | `references/board.md` | 진행 중 마일스톤의 할 일을 넣고·고치고·뺄 때, 중간 단계, 마일스톤 열고 닫기 |
 | `references/build-management.md` | 항목 상태를 바꾸기 전, 계획 변경·범위 이탈 |
-| `references/command-center.md` | 자식 세션을 만들고 닫고 비울 때, 일을 나눌 때(5·6장) |
+| `references/command-center.md` | 일을 나눌 때(3장), 자식 세션을 만들고 닫고 비울 때(5·6장) |
 | `references/skill-planning.md`, `skill-anatomy.md`, `skill-decisions.md`, `ai-dev-method.md` | 스킬 추가·정리·고치기 |
 | `references/agents.md`, `make-it-yours.md` | AI별 사용법, 다른 프로젝트로 옮기기 |
 | `pane/`, `guard/` | Claude Code 패널, 언어 지킴이·프로세스 지킴이 훅(SETUP.md 7·8장) |

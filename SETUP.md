@@ -40,7 +40,7 @@
 ```
 python <이 폴더>/tools/install.py
 ```
-- 스킬 7개가 `~/.claude/skills`에 **링크**로 걸려 모든 프로젝트에서 쓸 수 있다. 원본을 고치거나 `git pull`하면 바로 반영된다. 관리자 권한이 필요 없다.
+- 모든 스킬이 `~/.claude/skills`에 **링크**로 걸려 모든 프로젝트에서 쓸 수 있다. 원본을 고치거나 `git pull`하면 바로 반영된다. 관리자 권한이 필요 없다.
 - 한 프로젝트에만: `--project <경로>`(Codex·Cursor처럼 프로젝트 스킬 폴더를 읽는 AI도 이 방법). 확인 `--status`, 빼기 `--remove`.
 - 계획 문서까지 쓰려면 프로젝트에서 `python <이 폴더>/scripts/shine.py init --project "이름"`. 설정·로드맵·M1, 유니티면 `docs/UNITY_PROFILE.md`도 만든다. `.gitignore`에 `/.shine/`을 추가한다.
 

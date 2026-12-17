@@ -6,9 +6,9 @@ description: 유니티 게임을 직접 플레이해 버그·성능·밸런스�
 # Game QA
 
 > **알아서 진행:** 부르면 묻지 말고 추천안으로 끝까지 한다. 끝에 추천·제안을 고르게 한다. 돈·삭제·게임 방향처럼 되돌리기 어려운 것만 먼저 묻는다(dragon-shine-planning의 `references/auto-run.md`).
-> **프로젝트 값:** 경로·예산·시나리오·아트 규격은 프로젝트의 `docs/UNITY_PROFILE.md`(설정 `unityProfile`로 변경)와 규칙 문서(`CLAUDE.md`·`AGENTS.md`)가 이 스킬보다 우선한다. 없으면 아래 기본값으로 진행하고, 코드에서 알아낸 값으로 프로필을 만들어 둔다.
+> **프로젝트 값:** 프로젝트의 `docs/UNITY_PROFILE.md`와 규칙 문서가 이 스킬보다 우선한다(같은 문서의 "프로젝트 값").
 
-테스트 → 버그 발견 → 수정 → 재검증 → 보고서를 **Unity 에디터와 실제 기기**로 한다. 도구는 `dragon-shine-unity-verify` 0장 순서(Unity CLI → MCP → 배치)로 고른다.
+테스트 → 버그 발견 → 수정 → 재검증 → 보고서를 **Unity 에디터와 실제 기기**로 한다. 도구는 `dragon-shine-unity-verify` 0장 순서(에디터 풀 → Unity CLI → 배치)로 고른다.
 
 ## 0. 모드 (말하지 않으면 quick)
 | 모드 | 언제 | 범위 |

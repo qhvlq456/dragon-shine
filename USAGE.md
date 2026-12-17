@@ -11,7 +11,13 @@
 | `dragon-shine-unity-verify` | 컴파일·테스트 실행과 증거 | "테스트 돌려", "검증해" | `skills/` |
 | `dragon-shine-unity-code-review` | 새 눈으로 C# 리뷰 | "리뷰해줘" | `skills/` |
 | `dragon-shine-game-qa` | 직접 플레이하며 버그·성능 점검 | "QA 해줘", "출시 전 점검" | `skills/` |
-| `dragon-shine-hd2d-asset-pipeline` | 2D 도트·이펙트 제작 규격 | 도트·이펙트 작업 | `skills/` |
+| `dragon-shine-hd2d-asset-pipeline` | 2D 도트·이펙트 제작 규격 | 도트·이펙트 작업, "스킬 연출 만들어줘" | `skills/` |
+| `dragon-shine-approved-assets` | 확정본을 한 폴더에 한 벌만 두고 탈락안·옛 그림을 치움 | "합격", "이걸로 하자", "옛날 그림 지워" | `skills/` |
+| `dragon-shine-editor-pool` | 켜 둔 유니티 에디터 몇 개를 차례로 나눠 씀 | "에디터 자리", "풀 비었어?" | `skills/` |
+| `dragon-shine-merge` | 여러 분기를 합칠 때 충돌을 미리 보고 종류별로 풂 | "병합해", "충돌 났어" | `skills/` |
+| `dragon-shine-scene-structure` | 씬은 뼈대만 남기고 부품은 프리팹과 풀로 | "하이어라키 정리", "풀링해" | `skills/` |
+| `dragon-shine-session-tidy` | 겹치거나 끝난 세션·워크트리·분기 정리 | "세션 정리", "git 정리" | `skills/` |
+| `dragon-shine-unattended` | 자리를 비운 동안 이어서 진행 | "무인으로 진행해", "자는 동안 해줘" | `skills/` |
 | 마일스톤 패널 | 채팅 오른쪽에 로드맵·Phase·자식 세션 표시 | 채팅 입력창에 `/shine` | `pane/` |
 | 언어 지킴이 | 사용자에게 보이는 글에 영어 문장이 섞이면 경고·차단 | 설치 후 자동 | `guard/` |
 | 프로세스 지킴이 | 끝나지 않는 대기 명령 차단, 안 쓰는 bash·tail 종료 | 설치 후 자동 | `guard/` |
@@ -37,7 +43,7 @@
 | "분야별 세션으로 나눠", "메인이 지휘해" | 지휘 모드(`references/command-center.md`) |
 | "스킬 만들어줘", "스킬 정리해줘" | 겹침 점검 → 확장·병합·새로 추가 판정을 먼저 보여 줌 |
 | "토큰 아껴" | lean 규칙 적용 |
-| "세션 정리", "세션 너무 많아" | planning의 세션 규칙(command-center 5장) 적용 |
+| "세션 정리", "세션 너무 많아" | `dragon-shine-session-tidy`가 겹치거나 끝난 것을 합치고 보관 |
 | "패널 열어줘" | AI가 `open_pane` 도구로 오른쪽 패널을 엶 |
 
 ## 4. 명령어 (`shine.py`)
@@ -58,28 +64,27 @@
 | `session 이름 --title --state --summary` | 자식 세션 상태 | `session battle --state "working (050)"` |
 | `init --project "이름"` | 새 프로젝트 뼈대 | `init --project "MyGame"` |
 
-다른 스크립트: `doctor.py --root <프로젝트>`(환경 점검), `skill_audit.py --root <프로젝트> --propose "설명"`(스킬 겹침 후보).
+다른 스크립트: `doctor.py --root <프로젝트>`(환경 점검), `skill_audit.py --root <프로젝트> --propose "설명"`(스킬 겹침 후보), `approved.py --root <확정본 폴더> add·check·is·sweep`(확정본 관리), `merge.py --repo <워크트리> preview·run <분기…>`(병합 미리 보기·풀기), `scene_tree.py <씬>`(씬 계층 세기), `effect.py`(일하는 방식의 효과 재기).
 
 세션 운영(`python <스킬 폴더>/scripts/crew.py <명령>`):
 | 명령 | 용도 | 예 |
 |---|---|---|
 | `name-check 이름` | 이름 규칙 검사(영어 한 단어, 겹치면 `_기능`) | `name-check growth_inventory` |
-| `lock take/free/show --file F --who 세션` | 하나뿐인 에디터 차례(30분 넘으면 주인에게 물음) | `lock take --file <프로젝트>/Temp/editor.lock --who growth` |
+| `lock take/free/show --file F --who 세션` | 풀 없는 프로젝트용: 하나뿐인 에디터를 차례로 쓰기. 테스트 전에 잡고 끝나면 푼다(30분 넘으면 주인에게 물음) | `lock take --file <프로젝트>/Temp/editor.lock --who growth` |
 | `worktree check 폴더` | 세션을 닫기 전 점검(커밋 안 한 변경, 앞선 커밋) | `worktree check .claude/worktrees/growth` |
 | `worktree rename 폴더 역할` | 브랜치 `claude/역할` + 폴더 이동(커밋 유지) | `worktree rename .claude/worktrees/ui-ux-design-1f0703 uiux` |
-| `pool submit --who 대장 --branch 묶음분기` | 합치기·자리·굽기·시험·비우기를 한 번에. 빈 풀 자리 수만큼 동시에 돎(남은 메모리가 설정 `editors.minFreeMemoryGb`보다 적으면 하나씩) | `pool submit --who lead_ui --branch claude/batch-ui --bake` |
-| `pool test --who 세션 --test-args "…" [--keep]` | 잡은 자리에서 시험하고 끝나면 저절로 풂(`--keep`이면 안 풂). 커밋 안 한 생성물이 있으면 풀지 않고 임대를 5분(설정 `editors.leaseAfterTestMinutes`)으로 줄임 | `pool test --root <프로젝트> --who growth --test-args "--mode editor --filter Bag"` |
-| `pool keep --who 세션 --minutes N --why "이유"` | 도구 밖에서 오래 쓸 때 임대를 늘림. 임대는 20분(설정 `editors.leaseMinutes`)이고, 끝나면 자리를 찾는 쪽이 변경을 보관한 뒤 거둠 | `pool keep --root <프로젝트> --who growth --minutes 40 --why "사용자 확인"` |
-| `pool setup` | 설정 `editors.pool`보다 모자란 자리의 워크트리만 만들고, 켤 에디터와 남은 자리를 안내 | `pool setup --root <프로젝트>` |
+| `tidy --root <프로젝트>` | 워크트리 표(안 올린 변경·main에 없는 커밋·에디터 열림·판정)와 열린 에디터 수 | `tidy --root <프로젝트>` |
+| `pool submit` | 합치기·자리·굽기·시험·비우기를 한 번에(풀을 쓸 때의 기본) | `pool submit --root <프로젝트> --who lead_ui --branch claude/batch-ui --bake` |
+| `pool show·take·wait·test·keep·free·leave` | 자리 보기·직접 잡기·기다리기·시험·임대 늘리기·풀기·줄에서 빠지기. 순서와 임대 규칙은 `dragon-shine-editor-pool` 2장 | `pool test --root <프로젝트> --who growth --test-args "--mode editor --filter Bag"` |
+| `pool setup·stats` | 설정보다 모자란 자리 만들기 · 단계별로 걸린 시간의 하루 합 | `pool setup --root <프로젝트>` |
 | `heavy -- 명령` | `dotnet test` 같은 무거운 시험을 컴퓨터 전체에서 정한 개수(설정 `heavy.slots`)만, 낮은 우선순위와 정한 스레드 수(설정 `heavy.threads`)로 돌림. `pool submit`은 알아서 거치므로 감싸지 않는다 | `heavy -- dotnet test Tests/Pure` |
 
 ## 5. 지휘 구조 (메인 + 자식)
-- 메인 1(지휘·병합 관문) + 분야 자식 최대 4(예: 전투·성장·UI/UX·밸런스). 새 자식 세션은 만들지 않고, 일은 기존 세션에 메시지로 보낸다.
-- 자식은 자기 브랜치에서 커밋하고 자기 분야 시험만 통과시켜 올린다. 합치기와 전체 테스트, 기본 브랜치 올리기는 메인이 한다(dragon-shine-unity-verify 5장).
-- 자식이 넷 이상이면 분야 대장 세션이 자식들의 분기를 묶어 한 번에 시험하고 메인에 보고한다(`references/command-center.md` 6-5장). 효과는 `scripts/effect.py`로 잰다.
+- 메인 1(지휘·병합 관문) + 분야 자식(예: 전투·성장·UI/UX·밸런스). 수는 프로젝트 규칙이 정한다. 일은 새 세션보다 기존 세션에 먼저 보낸다.
+- 자식이 넷 이상이면 분야 대장이 자식의 일을 묶어 시험하고 메인에 보고한다(`references/command-center.md` 6-5장). 합치기와 기본 브랜치 올리기는 메인이 한다. 시험 범위는 dragon-shine-unity-verify 5장.
 - 세션 사이 메시지: 첫 줄에 결론, 10줄 이내, 로그 원문 대신 경로와 숫자.
 - 한 세션에서 권한이 거부된 작업을 다른 세션이 대신 하지 않는다. 사용자에게 넘긴다.
-- 유니티 에디터가 하나뿐인 프로젝트는 차례를 지킨다: 테스트 전에 `crew.py lock take`, push가 끝나면 `lock free`.
+- 유니티 에디터는 세션마다 켜지 않고 `dragon-shine-editor-pool` 스킬대로 나눠 쓴다.
 - 이름: 워크트리·브랜치는 역할 영어 한 단어(`growth`·`battle`·`uiux`·`balance`, 브랜치 `claude/<이름>`), 겹치면 `_기능`.
 - 세션 갈아 끼우기(폴더 이름 바꾸기·재시작): 재개 메모 → `worktree check` → 보관 → `worktree rename` → 새 세션(`cwd`는 역슬래시 실제 경로). 새 세션 시작은 사용자가 채팅에서 말한 턴에서만 된다. 자세히는 `references/command-center.md` 6장.
 
