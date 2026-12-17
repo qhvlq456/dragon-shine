@@ -1,5 +1,6 @@
 import contextlib
 import io
+import re
 import sys
 import tempfile
 import unittest
@@ -44,8 +45,10 @@ class InstallTests(unittest.TestCase):
 
 class PortableTests(unittest.TestCase):
     def test_unity_skills_have_no_project_specific_words(self):
-        for path in (ROOT / "skills").rglob("SKILL.md"):
+        drive = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/](?!Program Files)")  # 유니티 기본 설치 위치만 허용
+        for path in (ROOT / "skills").rglob("*.md"):
             text = path.read_text(encoding="utf-8")
+            self.assertIsNone(drive.search(text), f"{path}: 개인 경로")
             for word in ("C:/", "D:/", "C:\\Users", "D:\\"):
                 self.assertNotIn(word, text, f"{path}: 특정 프로젝트 값")
 
