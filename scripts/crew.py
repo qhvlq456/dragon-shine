@@ -937,7 +937,7 @@ class UnityEditor:
     def run_tests(self, groups: list[str] | None, skip: dict[str, int] | None = None) -> list[batch.TestRow] | None:
         self.result.unlink(missing_ok=True)
         skipped = self.result.with_suffix(".skip.txt")  # 명령 한 줄에 넣기에는 길다
-        skipped.write_text(quick.pattern(list(skip)) if skip else "", encoding="utf-8")
+        skipped.write_text("\n".join(skip or {}), encoding="utf-8")
         args = json.dumps([str(self.result), "\n".join(groups or []), SYNC_TESTS, str(skipped)])
         done = self.call("script", "run", "--file", str(BATCH_TESTS), "--entry", "BatchTests.Run", "--args", args, timeout=TEST_TIMEOUT_SECONDS)
         deadline = time.monotonic() + (TEST_TIMEOUT_SECONDS if done.returncode == 0 and not SYNC_TESTS else 5)

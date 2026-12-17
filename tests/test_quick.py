@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -71,12 +71,15 @@ class QuickTests(unittest.TestCase):
         self.assertIsNone(quick.read(broken))
         self.assertIsNone(quick.read(self.results()))
 
-    def test_pattern_takes_every_case_of_the_method_and_nothing_else(self) -> None:
-        pattern = quick.pattern(["T.A.One", "T.A+In.Two", "T.AB.Three"])
-        for name in ("T.A.One", 'T.A.One("x.y")', "T.A+In.Two", "T.AB.Three(1)"):
-            self.assertTrue(re.search(pattern, name), name)
-        for name in ("T", "T.A", "T.A.OneMore", "T.A.Two", "X.T.A.One", "TxA.One", "T.AB.One"):
-            self.assertIsNone(re.search(pattern, name), name)
+    def test_editor_gets_one_exact_name_per_line(self) -> None:
+        editor = crew.UnityEditor("unity", self.repo, "pool_a")
+        editor.result.parent.mkdir(parents=True)
+        sent = []
+        editor.call = lambda *args, timeout: sent.extend(args) or editor.result.write_text("Passed\t0.1\tT.B.Two\n", encoding="utf-8") and mock.Mock(returncode=0)
+        for skip, text in (({"T.A.One": 2, "T.A+In.Two": 1}, "T.A.One\nT.A+In.Two"), (None, "")):
+            sent.clear()
+            self.assertEqual([row.name for row in editor.run_tests(None, skip)], ["T.B.Two"])
+            self.assertEqual(Path(json.loads(sent[-1])[3]).read_text(encoding="utf-8"), text)
 
     def test_list_belongs_to_the_content_it_was_made_from(self) -> None:
         self.keep("T.A.One")

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import fnmatch
 import json
-import re
 import xml.etree.ElementTree as xml
 from collections import defaultdict
 from pathlib import Path
@@ -69,12 +68,3 @@ def changed(tree: Path, commit: str, config: dict) -> list[str]:
     names += batch.must(tree, "ls-files", "--others", "--exclude-standard", *paths).splitlines()
     ignore = ["*.meta", *config.get("generatedIgnore", [])]
     return [name for name in names if not any(fnmatch.fnmatch(name, pattern) for pattern in ignore)]
-
-
-def pattern(methods: list[str]) -> str:
-    """메서드마다 모든 경우를 고르는 정규식. 클래스로 묶어 길이와 비교 횟수를 줄인다."""
-    owners = defaultdict(list)
-    for method in methods:
-        owner, _, name = method.rpartition(".")
-        owners[owner].append(re.escape(name))
-    return "^(?:" + "|".join(rf"{re.escape(owner)}\.(?:{'|'.join(names)})" for owner, names in owners.items()) + r")(?:\(|$)"
