@@ -34,6 +34,9 @@ description: 지휘 모드에서 자식 세션·워크트리·유니티 에디�
 1. **표시:** main 병합 커밋에 주석 태그 `m<n>-done`(메시지: 한 줄 요약). 사람은 `git log --first-parent --oneline main`과 태그로 마일스톤 단위를 본다.
 2. **남길 것:** `main`, 다음 마일스톤 통합 분기, 풀 워크트리(`pool_*`. `pool show`에 "설정 밖, 남은 자리"로 보이는 것은 비었으면 지울 후보), 일하는 중이거나 안 올린 변경·main에 없는 커밋이 있는 세션의 워크트리·분기(1장 `crew.py tidy` 판정).
 3. **지울 후보:** main에 다 들어간 분기(`git branch --merged main`)와 그 워크트리, 임시 에이전트 워크트리(`worktree-agent-*`), 분리 상태(detached) 워크트리 중 풀이 아닌 것, 앱이 붙인 이름(`epic-…`·`strange-…`)의 끝난 워크트리.
+   - **합쳐지지 않은 분기**는 `scripts/branch_left.py`로 남은 파일 수를 본다. 0이어도 강제로 지우지 않고, 1개라도 있으면 이유를 적어 남긴다.
+   - **워크트리를 지우기 전에** `git status --porcelain --ignored`로 git 밖 파일(시안·캡처 폴더)을 본다. `git worktree remove`는 무시된 파일을 말없이 지우므로, 메인 폴더에 없는 것은 먼저 옮겨 담고 견준다.
+   - 지우기 전에 `git for-each-ref` 결과를 파일로 남기고, 끝나면 지운 커밋이 다른 분기에 모두 들어 있는지 센다.
 4. **확인:** 지울 목록(워크트리 수·로컬 분기 수·원격 분기 수)을 사용자에게 한 번 보이고 허락받는다(대량 삭제, 무인 중에는 승인 묶음에 넣는다). 원격 분기 삭제는 따로 묻는다.
 5. **실행:** `git worktree remove`(변경 있으면 멈춤, `--force` 금지) → `git branch -d`(병합 안 된 건 `-D` 금지, 목록에서 뺌) → 허락 시 `git push origin --delete <분기>` → `git worktree prune`.
 6. **보고:** 지운 수·남은 수(워크트리·분기), 태그 이름.

@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""아직 안 합친 분기마다, 기준 분기의 역사에 없는 파일이 몇 개 남았는지 센다(읽기만).
+
+사용: python branch_left.py [--root <저장소>] [--base HEAD]
+커밋 이름이 달라도 파일 내용이 이미 들어갔으면 0으로 나온다. 0이면 지울 후보, 아니면 남긴다.
+"""
+import argparse
+import collections
+import subprocess
+
+
+def git(root, *args):
+    done = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return done.stdout if done.returncode == 0 else ""
+
+
+def left_files(root, base, ref, known):
+    """ref가 갈라진 뒤 바꾼 파일 가운데 기준 분기의 역사에 같은 내용이 없는 것."""
+    fork = git(root, "merge-base", base, ref).strip()
+    if not fork:
+        return None
+    left = []
+    for line in git(root, "-c", "core.quotepath=off", "diff", "--raw", "--no-renames", "--abbrev=40", fork, ref).splitlines():
+        meta, path = line.split("\t", 1)
+        blob = meta.split()[3]
+        if blob.strip("0") and blob not in known:
+            left.append(path)
+    return left
+
+
+def rows(root, base):
+    known = {line.split(" ", 1)[0] for line in git(root, "rev-list", "--objects", base).splitlines()}
+    listed = git(root, "for-each-ref", f"--no-merged={base}", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads")
+    return [(ref, left_files(root, base, ref, known)) for ref in listed.splitlines()]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root", default=".")
+    parser.add_argument("--base", default="HEAD")
+    args = parser.parse_args()
+    for ref, left in rows(args.root, args.base):
+        if left is None:
+            print(f"{ref}: 갈라진 자리를 못 찾음 — 남긴다")
+            continue
+        top = collections.Counter("/".join(path.split("/")[:3]) for path in left).most_common(2)
+        print(f"{ref}: 남은 파일 {len(left)} " + ("— 지울 후보" if not left else " ".join(f"{k}({v})" for k, v in top)))
+
+
+if __name__ == "__main__":
+    main()
