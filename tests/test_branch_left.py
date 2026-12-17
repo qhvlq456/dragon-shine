@@ -1,6 +1,8 @@
 import pathlib
 import subprocess
 import sys
+import tempfile
+import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 import branch_left  # noqa: E402
@@ -16,15 +18,22 @@ def commit(root, name, text):
     run(root, "commit", "-m", name)
 
 
-def test_same_content_counts_as_absorbed(tmp_path):
-    run(tmp_path, "init", "-b", "main")
-    commit(tmp_path, "a.txt", "a")
-    run(tmp_path, "branch", "absorbed")
-    run(tmp_path, "branch", "alive")
-    commit(tmp_path, "b.txt", "b")
-    commit(tmp_path, "c.txt", "c")
-    run(tmp_path, "checkout", "absorbed")
-    commit(tmp_path, "b.txt", "b")
-    run(tmp_path, "checkout", "alive")
-    commit(tmp_path, "d.txt", "new")
-    assert dict(branch_left.rows(str(tmp_path), "main")) == {"absorbed": [], "alive": ["d.txt"]}
+class BranchLeftTests(unittest.TestCase):
+    def test_same_content_counts_as_absorbed(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            root = pathlib.Path(folder)
+            run(root, "init", "-b", "main")
+            commit(root, "a.txt", "a")
+            run(root, "branch", "absorbed")
+            run(root, "branch", "alive")
+            commit(root, "b.txt", "b")
+            commit(root, "c.txt", "c")
+            run(root, "checkout", "absorbed")
+            commit(root, "b.txt", "b")
+            run(root, "checkout", "alive")
+            commit(root, "d.txt", "new")
+            self.assertEqual({"absorbed": [], "alive": ["d.txt"]}, dict(branch_left.rows(str(root), "main")))
+
+
+if __name__ == "__main__":
+    unittest.main()
