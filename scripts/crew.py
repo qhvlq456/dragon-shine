@@ -1,6 +1,6 @@
 """세션 운영 도구(지휘 모드). 표준 라이브러리만 사용.
 
-name-check 이름          세션·워크트리 이름 규칙(영어 한 단어, 겹치면 _기능)
+name-check 이름          워크트리 이름 규칙(영어 한 단어, 겹치면 _기능), claude/로 시작하면 분기 이름 규칙
 lock take|free|show      에디터 하나를 여러 세션이 차례로 쓰기
 worktree check 폴더      세션을 닫기 전 점검(커밋 안 한 변경, 앞선 커밋)
 worktree rename 폴더 역할 브랜치 이름 바꾸기 + 폴더 옮기기(커밋 유지)
@@ -48,6 +48,9 @@ import settings  # noqa: E402
 import shine_files  # noqa: E402
 
 NAME_RULE = re.compile(r"^[a-z]+(_[a-z]+)?$")
+BRANCH_RULE = re.compile(r"^[a-z][a-z0-9]*([-_][a-z0-9]+)*$")
+CODE_WORD = re.compile(r"^(?=.*\d)[0-9a-f]{6,}$|^\d{4,}$")  # 앱이 붙인 꼬리(b43ac8)나 시각(2300, 161635)
+SPARE_BRANCHES = 3  # main·통합 분기·곧 합칠 것. 워크트리 수에 이만큼 더한 것을 넘으면 정리한다
 STALE_MINUTES = 30
 DEFAULT_PREFIX = "claude/"
 MOVE_TRIES = 6
@@ -67,7 +70,41 @@ def name_ok(name: str) -> bool:
     return bool(NAME_RULE.match(name))
 
 
+def branch_ok(name: str) -> bool:
+    body = name.removeprefix(DEFAULT_PREFIX)
+    return bool(BRANCH_RULE.match(body)) and not any(CODE_WORD.match(word) for word in re.split(r"[-_]", body))
+
+
+def branch_report(root: Path, trees: int, base: str) -> list[str]:
+    """이름이 알아보기 어려운 분기, 지워도 잃을 것이 없는 분기, 너무 많은 분기를 알린다(읽기만)."""
+    def listed(*args: str) -> list[str]:
+        return git(root, "for-each-ref", "--format=%(refname:short)", *args, "refs/heads").stdout.split()
+
+    names = listed()
+    used = set(re.findall(r"^branch refs/heads/(.+)$", git(root, "worktree", "list", "--porcelain").stdout, re.M))
+    unclear = [name for name in names if not name.startswith("batch/") and not branch_ok(name)]
+    merged = [name for name in listed(f"--merged={base}") if name not in used and name != base.removeprefix("origin/")]
+    inside = []
+    for name in names:
+        if name in used or name in merged:
+            continue
+        owner = next((other for other in listed(f"--contains={name}") if other != name), None)
+        if owner:
+            inside.append(f"{name} ⊂ {owner}")
+    lines = [f"[분기] 로컬 {len(names)}개" + (f" — 많음(워크트리 {trees} + {SPARE_BRANCHES}까지), 정리할 때" if len(names) > trees + SPARE_BRANCHES else "")]
+    for title, rows in (("이름을 바꿀 것", unclear), ("합쳐져서 지울 것", merged), ("다른 분기에 다 들어 있어 지울 것", inside)):
+        if rows:
+            lines.append(f"  {title} {len(rows)}개: " + ", ".join(rows[:10]) + (" …" if len(rows) > 10 else ""))
+    return lines
+
+
 def cmd_name_check(args: argparse.Namespace) -> int:
+    if args.name.startswith(DEFAULT_PREFIX):
+        if branch_ok(args.name):
+            say(f"[통과] {args.name}")
+            return 0
+        say(f"[실패] {args.name}: claude/<분야>-<하는 일>을 영어 낱말로(예: claude/art-archer-pose). 무작위 꼬리(b43ac8)·시각·날짜 금지")
+        return 1
     if name_ok(args.name):
         say(f"[통과] {args.name}")
         return 0
@@ -1482,6 +1519,8 @@ def cmd_tidy(args: argparse.Namespace) -> int:
         ahead_text = "?" if ahead is None else str(ahead)
         say(f"| {folder.name} | {branch} | {dirty} | {ahead_text} | {'열림' if opened else '-'} | {classify(dirty, ahead, opened)} |")
     say(f"[에디터] 열린 유니티 {len(editors)}개")
+    for line in branch_report(root, len(list_worktrees(root)), args.base):
+        say(line)
     return 0
 
 

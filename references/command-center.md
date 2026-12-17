@@ -65,7 +65,7 @@
 
 ## 6. 세션 운영 (2026-12-10, 도구 `scripts/crew.py`)
 ### 6-1. 이름·남기지 않기
-- 워크트리 폴더·브랜치·세션 짧은 이름은 **역할을 드러내는 영어 한 단어**(`growth`, `uiux`). 한글 금지, 겹치면 `_기능`(`growth_inventory`). 브랜치 `claude/<이름>`. 검사 `crew.py name-check <이름>`(앱이 지은 이름은 실패).
+- 워크트리 폴더·브랜치·세션 짧은 이름은 **역할을 드러내는 영어 한 단어**(`growth`, `uiux`). 한글 금지, 겹치면 `_기능`(`growth_inventory`). 분기는 `claude/<분야>-<하는 일>`(`claude/art-archer-pose`). 검사 `crew.py name-check <이름>`(앱이 지은 이름·시각·날짜는 실패). 새로 만들기 전 확인은 dragon-shine-session-tidy 5장.
 - 서브에이전트는 `isolation: "worktree"` 금지(필요하면 직접 만들고 그 턴에 지움). 워크트리·로컬 브랜치 삭제는 사용자 승인 후(미반영 커밋 0 확인).
 
 ### 6-2. 세션 갈아 끼우기 (워크트리 이름 바꾸기·재시작)

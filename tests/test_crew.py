@@ -60,6 +60,14 @@ class NameTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertEqual(run("name-check", bad)[0], 1)
 
+    def test_branch_name_tells_the_work(self) -> None:
+        for good in ("claude/art-archer-pose", "claude/batch-lead_external", "claude/m3-integrate", "claude/stage-1-view"):
+            with self.subTest(good=good):
+                self.assertEqual(run("name-check", good)[0], 0)
+        for bad in ("claude/art-b43ac8-swamp", "claude/balance-fe3b8b", "claude/nice-hellman-1d0883", "claude/build-2300", "claude/성장"):
+            with self.subTest(bad=bad):
+                self.assertEqual(run("name-check", bad)[0], 1)
+
 
 class LockTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -220,6 +228,17 @@ class TidyTests(WorktreeTests):
         self.assertIn("비교 불가", crew.classify(0, None, False))
         self.assertIn("보관 가능", crew.classify(0, 0, False))
         self.assertIn("에디터 닫고", crew.classify(0, 0, True))
+
+    def test_tidy_names_unclear_merged_and_repeated_branches(self) -> None:
+        git(self.repo, "branch", "claude/old-merged", "main")
+        git(self.repo, "branch", "claude/copy-fe3b8b", "claude/nice-hellman-1d0883")
+        out = run("tidy", "--root", str(self.repo), "--base", "main", "--editor", "x")[1]
+        line = {text.strip().split(" ")[0]: text for text in out.splitlines() if text.startswith("  ")}
+        self.assertIn("claude/copy-fe3b8b", line["이름을"])
+        self.assertIn("claude/nice-hellman-1d0883", line["이름을"])
+        self.assertIn("claude/old-merged", line["합쳐져서"])
+        self.assertNotIn("main,", line["합쳐져서"])
+        self.assertIn("claude/copy-fe3b8b ⊂ claude/nice-hellman-1d0883", line["다른"])
 
     def test_tidy_lists_every_worktree_with_editor_flag(self) -> None:
         done = self.repo / ".claude" / "worktrees" / "done"

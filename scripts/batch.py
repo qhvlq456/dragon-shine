@@ -3,7 +3,7 @@
 결과를 기다리는 세션 가운데 하나가 빈 자리를 잡아, 그때까지 올라온 것을 한 묶음으로 돌린다.
 빈 자리가 또 있으면 그다음 올라온 것은 다른 세션이 그 자리에서 동시에 돌린다(자리마다 묶음 하나).
 합침 → 새로 고침·컴파일 → 굽기(필요할 때) → 전체 EditMode → 실패한 분기만 빼고 실패했던 시험만 다시.
-결과 커밋은 refs/heads/batch/<시각>-<자리>에 남는다. push는 하지 않는다.
+결과 커밋은 refs/heads/batch/<올린 이들>에 남는다(같은 이름이 있으면 -2, -3). push는 하지 않는다.
 """
 
 from __future__ import annotations
@@ -26,7 +26,8 @@ import quick
 import shine_files
 
 HOLD_POLL_SECONDS = 0.05
-KEEP_REFS = 10
+KEEP_REFS = 6
+RESULT_NAME_TRIES = 50
 KEEP_PASSED = 200
 CLEAN_KEEP = ("Library", "Temp", "Logs", "UserSettings")
 
@@ -446,11 +447,19 @@ class Batch:
                 rest.append(sub)
         return rest
 
+    def keep_result(self, subs: list[Submission]) -> str:
+        """누구 묶음인지 이름만 보고 알게 남긴다. 이미 있으면 덮지 않고 번호를 올린다."""
+        who = "-".join(dict.fromkeys(re.sub(r"[^a-z0-9_]+", "_", sub.who.lower()).strip("_") or "work" for sub in subs))
+        for number in range(1, RESULT_NAME_TRIES + 1):
+            ref = f"batch/{who}" + (f"-{number}" if number > 1 else "")
+            if git(self.tree, "branch", ref, "HEAD").returncode == 0:
+                return ref
+        raise RuntimeError(f"묶음 결과 분기를 만들지 못함: batch/{who}")
+
     def accept(self, subs: list[Submission], total: int) -> None:
         if not subs:
             return
-        ref = f"batch/{datetime.now():%m%d-%H%M%S}-{self.tree.name}"
-        must(self.tree, "branch", "-f", ref, "HEAD")
+        ref = self.keep_result(subs)
         old = must(self.root, "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads/batch/").splitlines()
         for name in old[KEEP_REFS:]:
             git(self.root, "branch", "-D", name)
