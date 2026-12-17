@@ -43,6 +43,7 @@ import heavy  # noqa: E402
 import lease  # noqa: E402
 import memory  # noqa: E402
 import pool_log  # noqa: E402
+import quick  # noqa: E402
 import settings  # noqa: E402
 import shine_files  # noqa: E402
 
@@ -743,7 +744,7 @@ def wait_test_status(unity: str, tree: Path) -> int:
     return 1
 
 
-def run_pool_test(root: Path, who: str, only: str | None, test_args: str, branch: str | None, keep: bool) -> int:
+def run_pool_test(root: Path, who: str, only: str | None, test_args: str, branch: str | None, keep: bool, rest: bool = False) -> int:
     """잡은 자리에서 시험하고 끝나면 푼다. 시험하는 동안은 임대가 끝나지 않는다."""
     for slot in my_slots(root, who, only)[:1]:
         lock = pool_paths(root, slot)[0]
@@ -753,7 +754,7 @@ def run_pool_test(root: Path, who: str, only: str | None, test_args: str, branch
                 return 1
             if has_lease(slot, who):
                 lease.renew(lock, lease.minutes(root))
-            code = test_slot(root, slot, who, test_args, branch)
+            code = test_slot(root, slot, who, test_args, branch, rest)
             after_test(root, slot, who, code, keep)
         return code
     say(f"[실패] {who}가 잡은 자리가 없습니다(먼저 pool take. 시험이 끝나면 저절로 풀리니 이어서 쓰려면 pool test --keep)")
@@ -789,7 +790,7 @@ def after_test(root: Path, slot: str, who: str, code: int, keep: bool) -> None:
     say(f"[풀] {slot}을 풀지 않음: {reason}.{short} 내 워크트리로 옮기고 바로 pool free --who {who}")
 
 
-def test_slot(root: Path, slot: str, who: str, test_args: str, branch: str | None = None) -> int:
+def test_slot(root: Path, slot: str, who: str, test_args: str, branch: str | None = None, rest: bool = False) -> int:
     """빈 씬을 저장 없이 연 뒤 unity test를 돌린다.
     2026-12-13: 빌드가 중간에 실패해 저장 안 된 Untitled 씬이 남으면, 테스트 시작 때 에디터가
     "Scene(s) Have Been Modified" 창을 띄워 멈췄다(사용자가 매번 눌러야 했음). 테스트 직전에 항상 버린다."""
@@ -800,6 +801,8 @@ def test_slot(root: Path, slot: str, who: str, test_args: str, branch: str | Non
     if wrong:
         say(f"[실패] {wrong}. `pool take --branch {branch}`로 다시 꺼낸 뒤 시험할 것")
         return 1
+    config = read_config(tree, "HEAD") if rest else {}
+    reason = quick_first(root, tree, who, config) if rest else None
     timer = pool_log.Timer(root, slot, who)
     unity = shutil.which("unity")
     if not unity:
@@ -821,6 +824,9 @@ def test_slot(root: Path, slot: str, who: str, test_args: str, branch: str | Non
     if blocked:
         say(f"[실패] 테스트 전 빈 씬 열기: {blocked}")
         return 1
+    if rest:
+        with timer("시험"):
+            return run_rest(root, tree, UnityEditor(unity, root, slot), config, reason)
     # 열린 에디터에 보낸다. `unity test`는 새 에디터를 띄우려다 "이미 열려 있음"으로 실패한다(2026-12-13).
     # 전체 EditMode는 10분을 넘는다: 기본 600초 제한에 걸려 결과를 못 받았다(2026-12-13).
     args, playmode = playmode_args(test_args)
@@ -928,9 +934,11 @@ class UnityEditor:
                 self.blank()
             return problem
 
-    def run_tests(self, groups: list[str] | None) -> list[batch.TestRow] | None:
+    def run_tests(self, groups: list[str] | None, skip: dict[str, int] | None = None) -> list[batch.TestRow] | None:
         self.result.unlink(missing_ok=True)
-        args = json.dumps([str(self.result), "\n".join(groups or []), SYNC_TESTS])
+        skipped = self.result.with_suffix(".skip.txt")  # 명령 한 줄에 넣기에는 길다
+        skipped.write_text(quick.pattern(list(skip)) if skip else "", encoding="utf-8")
+        args = json.dumps([str(self.result), "\n".join(groups or []), SYNC_TESTS, str(skipped)])
         done = self.call("script", "run", "--file", str(BATCH_TESTS), "--entry", "BatchTests.Run", "--args", args, timeout=TEST_TIMEOUT_SECONDS)
         deadline = time.monotonic() + (TEST_TIMEOUT_SECONDS if done.returncode == 0 and not SYNC_TESTS else 5)
         while not self.result.exists() and time.monotonic() < deadline:
@@ -999,19 +1007,26 @@ def cmd_heavy(args: argparse.Namespace) -> int:
         return seat.run(args.run, cwd)
 
 
-def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str) -> str | None:
-    """유니티 없이 되는 시험을 먼저 통과해야 올릴 수 있다. 같은 내용이 통과했으면 건너뛴다. 실패면 이유."""
+def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str, baked: bool = False) -> str | None:
+    """유니티 없이 되는 시험을 먼저 통과해야 올릴 수 있다. 같은 내용이 통과했으면 건너뛴다. 실패면 이유.
+    baked = 그 시험이 보지 않는 파일(구운 씬 등)은 바뀌어 있어도 된다."""
     command = config.get("quickTest")
     if not command:
         return None
-    key = "quick:" + batch.content_key(cwd, sha, config.get("quickPaths", []))
+    content = quick.key(cwd, sha, config)
+    key = "quick:" + content
+    results = cwd / config["quickResults"] if config.get("quickResults") else None
+
+    def done() -> bool:
+        return key in batch.read_passed(root) and (results is None or quick.has(root, content))
 
     def changed() -> str | None:
-        if git(cwd, "rev-parse", "HEAD").stdout.strip() != sha or tracked_changes(cwd):
+        dirty = quick.changed(cwd, sha, config) if baked else tracked_changes(cwd)
+        if git(cwd, "rev-parse", "HEAD").stdout.strip() != sha or dirty:
             return f"{cwd}의 커밋이 올릴 커밋과 다르거나 커밋 안 한 변경이 있음. 그 분기의 워크트리에서 부를 것"
         return None
 
-    if key in batch.read_passed(root):
+    if done():
         return None
     if reason := changed():
         return reason
@@ -1019,19 +1034,47 @@ def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str) -> str |
         if seat.waited:
             pool_log.record(root, "", who, pool_log.HEAVY_WAIT, seat.waited)
             # 기다리는 사이 같은 내용이 통과했거나 폴더가 바뀌었을 수 있다
-            if key in batch.read_passed(root):
+            if done():
                 return None
             if reason := changed():
                 return reason
         say(f"[묶음] 유니티 없는 시험 먼저: {command}")
+        if results:
+            results.unlink(missing_ok=True)  # 이번 실행이 쓴 것만 믿는다
         with pool_log.Timer(root, "", who)("유니티 없는 시험"):
             code = seat.run(shlex.split(command), cwd, out)
         out.seek(0)
         text = out.read().decode("utf-8", errors="replace")
     if code != 0:
         return "유니티 없는 시험 실패:\n" + text.strip()[-3000:]
+    methods = quick.read(results) if results else None
+    if methods:
+        quick.keep(root, content, methods)
     batch.remember_passed(root, key, 0)
     return None
+
+
+def quick_first(root: Path, tree: Path, who: str, config: dict) -> str | None:
+    """자리에 꺼낸 내용으로 유니티 없는 시험을 먼저 돌린다. 실패면 이유."""
+    reason = quick_test(root, tree, git(tree, "rev-parse", "HEAD").stdout.strip(), config, who, baked=True)
+    if reason:
+        say(f"[테스트] {reason}\n[테스트] 에디터가 전부 돌림")
+    return reason
+
+
+def run_rest(root: Path, tree: Path, editor: UnityEditor, config: dict, reason: str | None) -> int:
+    """유니티 없는 시험이 통과한 것만 빼고 EditMode를 돌린다. 목록을 믿을 수 없으면 전부."""
+    skip = None if reason else quick.covered(root, tree, "HEAD", config)
+    rows = editor.run_tests(None, skip)
+    if not rows:
+        say("[실패] 시험이 돌지 않음")
+        return 1
+    left = sum((skip or {}).values())
+    failed = [row for row in rows if row.status == "Failed"]
+    say(f"[테스트] 에디터 {len(rows)} + 뺀 것 {left} = {len(rows) + left} · 실패 {len(failed)}" + ("" if skip else " (뺄 목록이 없어 전부 돌림)"))
+    for row in failed:
+        say(f"  실패: {row.name} — {row.message[:400]}")
+    return 1 if failed or reason else 0
 
 
 def why_not_together(root: Path) -> str:
@@ -1298,7 +1341,10 @@ def cmd_pool(args: argparse.Namespace) -> int:
         say(f"[대기 줄] {args.who} 빠짐")
         return 0
     if args.action == "test":
-        return run_pool_test(root, args.who, args.slots, args.test_args or "", args.branch, args.keep)
+        if args.rest and args.test_args:
+            say("[실패] --rest는 전체 EditMode용이라 --test-args와 같이 쓰지 않음")
+            return 2
+        return run_pool_test(root, args.who, args.slots, args.test_args or "", args.branch, args.keep, args.rest)
     if args.action == "keep":
         return keep_mine(root, args.who, args.slots, args.minutes, args.why)
     if args.action == "submit":
@@ -1468,6 +1514,7 @@ def build_parser() -> argparse.ArgumentParser:
     pool.add_argument("--poll-seconds", type=float, default=30, help="wait: 다시 볼 간격(사람·AI 턴이 아니라 이 스크립트가 봄)")
     pool.add_argument("--test-args", help='test에서 unity test에 넘길 인자, 예: "--mode editor --filter UiFinish,ShopRules"(쉼표로 여러 개, 새로 고침은 한 번)')
     pool.add_argument("--keep", action="store_true", help="test: 끝나도 자리를 풀지 않음(생성물을 옮기거나 이어서 시험할 때)")
+    pool.add_argument("--rest", action="store_true", help="test: 유니티 없는 시험(quickTest)을 먼저 돌리고, 통과한 것을 뺀 나머지 EditMode만 에디터에서 돌림. 실패했거나 목록이 없으면 전부")
     pool.add_argument("--minutes", type=int, help="keep: 지금부터 몇 분 더 쓸지")
     pool.add_argument("--why", help="keep: 무엇을 하는지(pool show에 보임)")
     pool.add_argument("--root", required=True)

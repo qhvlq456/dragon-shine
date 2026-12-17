@@ -22,7 +22,7 @@
 | `implementSkill` | 구현을 맡기는 스킬 | dragon-shine-sdd-tdd |
 | `ownSkills` | 내 스킬 이름 패턴 | dragon-shine-* |
 | `editors` | 에디터 풀 자리 수 `{"pool": 개수}`. `crew.py pool`을 쓰면 꼭 적는다(통합 분기의 값을 읽음). 임대 시간은 `leaseMinutes`(20)·`leaseAfterTestMinutes`(5)로 바꾼다 | 없음 |
-| `batch` | `pool submit` 설정. `integrate`(통합 분기, 꼭 적음), `quickTest`(올리기 전에 통과할 유니티 없는 시험 명령)와 `quickPaths`(그 시험이 보는 폴더), `bake`(굽기 C# 코드 목록), `beforeTests`(시험 직전에 돌릴 C# 코드 목록), `generated`(구운 파일 무늬, 부딪히면 다시 구움), `generatedIgnore`(커밋하지 않을 생성물), `testedPaths`(이 폴더 내용이 같으면 이미 통과한 시험을 생략) | 없음 |
+| `batch` | `pool submit` 설정. `integrate`(통합 분기, 꼭 적음), `quickTest`(올리기 전에 통과할 유니티 없는 시험 명령)와 `quickPaths`(그 시험이 보는 폴더), `quickResults`(그 시험이 쓰는 trx 결과 파일, 적으면 통과한 것을 에디터에서 뺌), `bake`(굽기 C# 코드 목록), `beforeTests`(시험 직전에 돌릴 C# 코드 목록), `generated`(구운 파일 무늬, 부딪히면 다시 구움), `generatedIgnore`(커밋하지 않을 생성물), `testedPaths`(이 폴더 내용이 같으면 이미 통과한 시험을 생략) | 없음 |
 | `heavy` | 동시에 돌 무거운 시험 수와 하나가 쓸 스레드 수 `{"slots": 개수, "threads": 개수}`. `crew.py heavy`를 쓰면 꼭 적는다 | 없음 |
 | `unityProfile` | 유니티 프로젝트만의 값(예산·아트·QA 시나리오). 유니티 프로젝트면 `init`이 만든다 | docs/UNITY_PROFILE.md |
 

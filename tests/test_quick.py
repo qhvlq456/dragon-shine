@@ -89,14 +89,24 @@ class QuickTests(unittest.TestCase):
         git(self.repo, "commit", "-qm", "둘째")
         self.assertIsNone(quick.covered(self.repo, self.repo, "HEAD", self.CONFIG), "다른 내용")
 
-    def quick_test(self, code: int, rows: tuple) -> str | None:
+    def script(self, code: int, rows: tuple) -> None:
         body = self.repo / "Out" / "run.py"
         body.parent.mkdir(exist_ok=True)
         body.write_text(f"import pathlib,sys\nif {bool(rows)}: pathlib.Path('Out/quick.trx').write_text({trx(*rows)!r}, encoding='utf-8')\nsys.exit({code})\n", encoding="utf-8")
-        config = {**self.CONFIG, "quickTest": f'"{Path(sys.executable).as_posix()}" Out/run.py'}
-        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(crew, "heavy_limit", lambda root: crew.heavy.Limit(1, 1)), \
-                mock.patch.dict(os.environ, {"SHINE_HEAVY_DIR": str(self.repo.parent / "줄")}):
-            return crew.quick_test(self.repo, self.repo, git(self.repo, "rev-parse", "HEAD"), config, "a")
+
+    def config(self) -> dict:
+        return {**self.CONFIG, "quickTest": f'"{Path(sys.executable).as_posix()}" Out/run.py'}
+
+    @contextlib.contextmanager
+    def heavy(self):
+        with mock.patch.object(crew, "heavy_limit", lambda root: crew.heavy.Limit(1, 1)), \
+                mock.patch.dict(os.environ, {"DRAGON_SHINE_HEAVY_DIR": str(self.repo.parent / "줄")}):
+            yield
+
+    def quick_test(self, code: int, rows: tuple) -> str | None:
+        self.script(code, rows)
+        with contextlib.redirect_stdout(io.StringIO()), self.heavy():
+            return crew.quick_test(self.repo, self.repo, git(self.repo, "rev-parse", "HEAD"), self.config(), "a")
 
     def test_passing_run_leaves_its_list_and_old_results_are_not_reused(self) -> None:
         self.results(("T.Old", "One", "Passed"))
@@ -108,6 +118,35 @@ class QuickTests(unittest.TestCase):
     def test_failing_run_leaves_no_list(self) -> None:
         self.assertIsNotNone(self.quick_test(1, (("T.New", "One", "Passed"),)))
         self.assertIsNone(quick.covered(self.repo, self.repo, "HEAD", self.CONFIG))
+
+    def after_quick(self, code: int, rows: tuple, failed: bool = False) -> tuple[int, list, str]:
+        skips = []
+        editor = mock.Mock(run_tests=lambda groups, skip=None: skips.append(skip) or [batch.TestRow("T.B.Two", "Failed" if failed else "Passed", 0)])
+        self.script(code, rows)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), self.heavy():
+            reason = crew.quick_first(self.repo, self.repo, "a", self.config())
+            return crew.run_rest(self.repo, self.repo, editor, self.config(), reason), skips, said.getvalue()
+
+    def test_pool_test_runs_only_the_rest_after_passing(self) -> None:
+        code, skips, said = self.after_quick(0, (("T.A", "One", "Passed"),))
+        self.assertEqual((code, skips), (0, [{"T.A.One": 1}]))
+        self.assertIn("에디터 1 + 뺀 것 1 = 2", said)
+
+    def test_pool_test_runs_everything_and_fails_when_quick_fails(self) -> None:
+        code, skips, _ = self.after_quick(1, (("T.A", "One", "Passed"),))
+        self.assertEqual((code, skips), (1, [None]))
+
+    def test_pool_test_runs_everything_without_a_list(self) -> None:
+        self.assertEqual(self.after_quick(0, ())[:2], (0, [None]))
+        self.assertEqual(self.after_quick(0, (), failed=True)[0], 1)
+
+    def test_baked_files_do_not_stop_the_quick_run(self) -> None:
+        (self.repo / "scene.txt").write_text("1", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "씬")
+        (self.repo / "scene.txt").write_text("구움", encoding="utf-8")
+        self.assertEqual(self.after_quick(0, (("T.A", "One", "Passed"),))[1], [{"T.A.One": 1}])
 
     def run_batch(self, skips: list, rows: list[str]) -> batch.Outcome:
         tree = self.repo / ".claude" / "worktrees" / "pool_a"

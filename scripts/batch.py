@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Protocol
 
 import heavy
+import quick
 import shine_files
 
 HOLD_POLL_SECONDS = 0.05
@@ -62,7 +63,7 @@ class Editor(Protocol):
 
     def prepare(self) -> str | None: ...
     def bake(self, codes: list[str]) -> str | None: ...
-    def run_tests(self, groups: list[str] | None) -> list[TestRow] | None: ...
+    def run_tests(self, groups: list[str] | None, skip: dict[str, int] | None = None) -> list[TestRow] | None: ...
     def run_playmode(self, name: str) -> list[TestRow] | None: ...
 
 
@@ -360,9 +361,9 @@ class Batch:
         rows = self.run([re.escape(n) for n in names] + [f for s in subs for f in s.filters])
         return None if rows is None else self.failures(rows)
 
-    def run(self, groups: list[str] | None) -> list[TestRow] | None:
+    def run(self, groups: list[str] | None, skip: dict[str, int] | None = None) -> list[TestRow] | None:
         with self.step("시험"):
-            return self.editor.run_tests(groups)
+            return self.editor.run_tests(groups, skip) if skip else self.editor.run_tests(groups)
 
     def settle(self, subs: list[Submission], failed: list[tuple[str, str]], names: list[str]) -> list[Submission]:
         """실패를 만든 분기를 찾아 빼고 남은 분기를 돌려준다. 못 찾으면 모두 실패."""
@@ -398,30 +399,36 @@ class Batch:
             self.note.append(f"같은 내용이 이미 전체 통과({known['at']})라 다시 돌리지 않음")
             return self.accept(subs, known["total"])
         source_key = content_key(self.tree, "HEAD", paths)
+        merged = must(self.tree, "rev-parse", "HEAD")
         problem = self.build(subs)
         if problem:
             subs = self.settle(subs, [("컴파일·굽기", problem)], [])
             if not subs:
                 return
             source_key = ""
-        rows = self.run(None)
+        # 분기를 빼고 다시 합쳤으면 merged와 내용이 달라 목록을 쓰지 않는다
+        skip = quick.covered(self.root, self.tree, merged, self.config) or {}
+        rows = self.run(None, skip)
         if not rows:
             for sub in subs:
                 self.out[sub.who] = Outcome("오류", "시험이 돌지 않음(에디터 상태 확인). 통과로 치지 않음")
             return
         for sub in subs:
-            missing = [f for f in sub.filters if not any(re.search(f, r.name, re.IGNORECASE) for r in rows)]
+            missing = [f for f in sub.filters if not any(re.search(f, name, re.IGNORECASE) for name in [*(r.name for r in rows), *skip])]
             if missing:
                 self.note.append(f"{sub.who}의 필터에 맞는 시험 없음: {', '.join(missing)}")
+        total = len(rows) + sum(skip.values())
+        if skip:
+            self.note.append(f"유니티 없는 시험이 통과한 {sum(skip.values())}개는 에디터에서 뺌")
         failed = self.failures(rows)
         if failed:
             subs = self.settle(subs, failed, [n for n, _ in failed])
         else:
             for key in {content_key(self.tree, "HEAD", paths), source_key} - {""}:
-                remember_passed(self.root, key, len(rows))
+                remember_passed(self.root, key, total)
         with heavy.playing("묶음") if any(s.playmode for s in subs) else contextlib.nullcontext():
             subs = self.play(subs)
-        self.accept(subs, len(rows))
+        self.accept(subs, total)
 
     def play(self, subs: list[Submission]) -> list[Submission]:
         """올라온 PlayMode 시험. 이름을 올린 분기만 책임진다(다시 합치지 않음)."""

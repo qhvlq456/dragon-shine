@@ -18,11 +18,17 @@ public static class BatchTests
     /// <param name="outPath">결과 파일(끝났을 때만 생긴다).</param>
     /// <param name="groups">이름 정규식 여러 개(줄바꿈으로 나눔). 비면 전체.</param>
     /// <param name="sync">이어서 실행.</param>
-    public static string Run(string outPath, string groups, bool sync)
+    /// <param name="skipPath">뺄 시험 이름의 정규식이 든 파일. 비었거나 없으면 빼지 않는다.</param>
+    public static string Run(string outPath, string groups, bool sync, string skipPath)
     {
         File.Delete(outPath);
-        var names = (groups ?? "").Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
-        var filter = new Filter { testMode = TestMode.EditMode, groupNames = names.Length > 0 ? names : null };
+        var names = (groups ?? "").Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList();
+        var skip = File.Exists(skipPath) ? File.ReadAllText(skipPath).Trim() : "";
+        if (skip.Length > 0)
+        {
+            names.Add("!" + skip); // 시험 틀이 앞의 !를 "빼기"로 읽는다
+        }
+        var filter = new Filter { testMode = TestMode.EditMode, groupNames = names.Count > 0 ? names.ToArray() : null };
         var api = ScriptableObject.CreateInstance<TestRunnerApi>();
         var recorder = new Recorder(api, outPath);
         api.RegisterCallbacks(recorder);
