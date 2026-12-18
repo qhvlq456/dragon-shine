@@ -1,6 +1,7 @@
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -40,17 +41,37 @@ if __name__ == "__main__":
     unittest.main()
 
 
+
+def fake_plan():
+    item = SimpleNamespace(state="✅", text="왕국 3", why="")
+    todo = SimpleNamespace(state="⬜", text="상점", why="M4로")
+    phase = SimpleNamespace(title="Phase 1", goal="끝까지 깸", items=[item, todo])
+    ms = [
+        SimpleNamespace(id="M1", status="✅ 완료", theme="처음", doc="M1.md", concept="한 판", phases=[phase]),
+        SimpleNamespace(id="M3", status="▶ 진행 중", theme="밸런스", doc="", concept="", phases=[]),
+        SimpleNamespace(id="M4", status="후보", theme="출시", doc="", concept="", phases=[]),
+    ]
+    return SimpleNamespace(milestones=ms, later=["드래곤 두 마리 — 왜: 사용자"], config={"name": "Dragon Relay"})
+
+
 class RoadmapHtmlTest(unittest.TestCase):
-    def test_all_milestones_and_later_shown_current_marked(self):
-        with tempfile.TemporaryDirectory() as root:
-            path = Path(root) / "ROADMAP.md"
-            path.write_text(
-                "## 마일스톤\n| M1 | ✅ 완료 | 처음 |\n| M3 | ▶ 진행 중 | 밸런스 |\n| M4 | 후보 | 출시 |\n"
-                "## 나중에 할 일\n- 드래곤 두 마리 — 왜: 사용자\n",
-                encoding="utf-8",
-            )
-            page = board_html.render(DATA, "", path)
-            for name in ("M1", "M3", "M4"):
-                self.assertIn(f"<b>{name}</b>", page)
-            self.assertIn('class="card here"', page)
-            self.assertIn("<li>드래곤 두 마리</li>", page)
+    def test_every_milestone_is_a_clickable_card_with_its_own_section(self):
+        page = board_html.render(DATA, "", fake_plan())
+        for name in ("M1", "M3", "M4"):
+            self.assertIn(f"onclick=\"pick('{name}')\"", page)
+            self.assertIn(f'id="ms-{name}"', page)
+
+    def test_open_milestone_shown_first_with_board(self):
+        page = board_html.render(DATA, "", fake_plan())
+        self.assertIn('id="ms-M3" style="display:block"', page)
+        self.assertIn('id="ms-M1" style="display:none"', page)
+        self.assertIn("현황판", page.split('id="ms-M3"')[1])
+
+    def test_past_milestone_shows_phase_items_and_why(self):
+        part = board_html.render(DATA, "", fake_plan()).split('id="ms-M1"')[1].split('id="ms-M3"')[0]
+        self.assertIn("Phase 1", part)
+        self.assertIn("왕국 3", part)
+        self.assertIn("왜: M4로", part)
+
+    def test_later_list(self):
+        self.assertIn("<li>드래곤 두 마리</li>", board_html.render(DATA, "", fake_plan()))
