@@ -11,7 +11,7 @@ pool keep                도구 밖에서 오래 쓸 때 임대를 늘리고 이
 pool setup               설정(editors.pool)보다 모자란 자리의 워크트리만 만들고 에디터 켜는 명령을 안내
 heavy -- 명령            무거운 시험을 컴퓨터 전체에서 설정(heavy.slots)만큼만, 스레드·우선순위를 눌러 돌림(heavy.py)
 pool stats               단계별로 걸린 시간의 하루 합(pool_log.py)
-tidy --root 저장소       모든 워크트리 표: 브랜치·안 올린 변경·main에 없는 커밋·유니티 에디터 열림 → 정리 판정
+tidy --root 저장소       모든 워크트리 표: 브랜치·안 올린 변경·main에 없는 커밋·유니티 에디터 열림 → 정리 판정, 끝에 [정리 신호](설정 한도와 견줌)
 
 자세한 흐름: references/command-center.md 6장.
 """
@@ -38,6 +38,7 @@ from typing import Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import batch  # noqa: E402
+import board  # noqa: E402
 import dialog_guard  # noqa: E402
 import heavy  # noqa: E402
 import lease  # noqa: E402
@@ -96,6 +97,62 @@ def branch_report(root: Path, trees: int, base: str) -> list[str]:
         if rows:
             lines.append(f"  {title} {len(rows)}개: " + ", ".join(rows[:10]) + (" …" if len(rows) > 10 else ""))
     return lines
+
+
+DATED_REPORT = re.compile(r"^\d{4}-\d{2}-\d{2}")
+
+
+def shown_at(root: Path, ref: str, path: str) -> str | None:
+    done = git(root, "show", f"{ref}:{path}")
+    return done.stdout if done.returncode == 0 else None
+
+
+def tidy_signals(root: Path, ref: str) -> list[str]:
+    """다시 쌓이는 것(워크트리·합친 원격 분기·결정 문서·날짜 보고)을 기준 커밋의 설정 한도와 견준다. 설정이 없는 줄은 뺀다."""
+    _, config = settings.read(root, ref)
+    integrate = config.get("batch", {}).get("integrate", "")
+    lines = [f"[정리 신호] 기준 {ref.removeprefix('refs/remotes/').removeprefix('refs/heads/')}"]
+
+    def over(now: int, limit: int) -> str:
+        return " — 넘음, dragon-shine-session-tidy로 정리" if now > limit else ""
+
+    pool = config.get("editors", {}).get("pool")
+    if type(pool) is int and pool >= 1:
+        leads_doc = config.get("board", {}).get("leads", "")
+        leads = {lead["owner"] for lead in board.parse_leads(shown_at(root, ref, leads_doc) or "")} if leads_doc else set()
+        keep = leads | set(settings.slot_names(pool))
+        entries: list[list] = []
+        for line in git(root, "worktree", "list", "--porcelain").stdout.splitlines():
+            if line.startswith("worktree "):
+                entries.append([Path(line[len("worktree "):].strip()), ""])
+            elif line.startswith("branch refs/heads/") and entries:
+                entries[-1][1] = line[len("branch refs/heads/"):]
+        extra = [path.name for path, branch in entries[1:] if path.name not in keep and not (integrate and branch == integrate)]
+        trees = len(entries)
+        limit = 1 + len(leads) + (1 if integrate else 0) + pool
+        lines.append(f"  워크트리 {trees}개 / {limit}개(본체 1 + 대장 {len(leads)} + 통합 {1 if integrate else 0} + 풀 {pool})"
+                     + over(trees, limit) + (f": 설정 밖 {', '.join(extra[:10])}" if trees > limit and extra else ""))
+
+    remote_base = {"origin/HEAD", "origin", "origin/main", f"origin/{integrate}"}
+    merged = [name for name in git(root, "for-each-ref", "--format=%(refname:short)", f"--merged={ref}", "refs/remotes/origin").stdout.split()
+              if name not in remote_base]
+    if merged:
+        named = [name for name in merged if git(root, "grep", "-q", "-F", name.removeprefix("origin/"), ref, "--").returncode == 0]
+        free = [name for name in merged if name not in named]
+        lines.append(f"  원격 분기 중 기준에 다 들어간 것 {len(free)}개" + (": " + ", ".join(free[:10]) + (" …" if len(free) > 10 else "") if free else "")
+                     + (f" (저장소에 이름이 적혀 남길 것: {', '.join(named[:5])})" if named else ""))
+
+    tidy = config.get("tidy", {})
+    decisions, decisions_max = tidy.get("decisions"), tidy.get("decisionsMaxLines")
+    if decisions and type(decisions_max) is int:
+        count = len((shown_at(root, ref, decisions) or "").splitlines())
+        lines.append(f"  결정 문서 {decisions} {count}줄 / {decisions_max}줄" + over(count, decisions_max))
+    reports, reports_max = tidy.get("reports"), tidy.get("reportsMax")
+    if reports and type(reports_max) is int:
+        names = git(root, "ls-tree", "--name-only", f"{ref}:{reports}").stdout.split()
+        count = sum(1 for name in names if DATED_REPORT.match(name))
+        lines.append(f"  날짜 보고 {reports} {count}개 / {reports_max}개" + over(count, reports_max))
+    return lines if len(lines) > 1 else []
 
 
 def cmd_name_check(args: argparse.Namespace) -> int:
@@ -1521,6 +1578,8 @@ def cmd_tidy(args: argparse.Namespace) -> int:
     say(f"[에디터] 열린 유니티 {len(editors)}개")
     for line in branch_report(root, len(list_worktrees(root)), args.base):
         say(line)
+    for line in tidy_signals(root, args.ref or settings.source(root)):
+        say(line)
     return 0
 
 
@@ -1577,6 +1636,7 @@ def build_parser() -> argparse.ArgumentParser:
     tidy.add_argument("--root", required=True)
     tidy.add_argument("--base", default="origin/main")
     tidy.add_argument("--editor", action="append", help="열린 에디터 경로(테스트용, 주면 프로세스를 읽지 않음)")
+    tidy.add_argument("--ref", help="정리 신호의 설정·문서를 읽을 커밋(기본 통합 분기, 없으면 HEAD)")
     tidy.set_defaults(func=cmd_tidy)
     return parser
 

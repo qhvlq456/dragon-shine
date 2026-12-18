@@ -252,6 +252,45 @@ class TidyTests(WorktreeTests):
         self.assertIn("에디터 닫고 보관 가능", row)
         self.assertIn("열린 유니티 1개", out)
 
+    def test_tidy_skips_signals_without_config(self) -> None:
+        out = run("tidy", "--root", str(self.repo), "--base", "main", "--editor", "x", "--ref", "main")[1]
+        self.assertNotIn("[정리 신호]", out)
+
+    def test_tidy_signals_compare_with_config_limits(self) -> None:
+        remote = Path(self.temp.name) / "remote.git"
+        git(Path(self.temp.name), "init", "-q", "--bare", str(remote))
+        git(self.repo, "remote", "add", "origin", str(remote))
+        git(self.repo, "branch", "claude/art-done", "main")
+        git(self.repo, "branch", "claude/build-2300", "main")
+        git(self.repo, "push", "-q", "origin", "main", "claude/art-done", "claude/build-2300", "claude/nice-hellman-1d0883")
+        docs = self.repo / "docs"
+        (docs / "qa").mkdir(parents=True)
+        for name in ("2026-12-01-a.md", "2026-12-02-b.md", "2026-12-03-c.md", "notes.md"):
+            (docs / "qa" / name).write_text("x", encoding="utf-8")
+        (docs / "DECISIONS.md").write_text("\n".join(["줄"] * 5), encoding="utf-8")
+        (docs / "lead.md").write_text("| 대장 | 일 |\n|---|---|\n| 아트 `lead_art` | 그림 |\n", encoding="utf-8")
+        (self.repo / "Jenkinsfile").write_text("branch: claude/build-2300", encoding="utf-8")
+        (docs / "shine.config.json").write_text(json.dumps({
+            "board": {"leads": "docs/lead.md"}, "editors": {"pool": 1},
+            "tidy": {"decisions": "docs/DECISIONS.md", "decisionsMaxLines": 3, "reports": "docs/qa", "reportsMax": 5}}), encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "설정")
+        out = run("tidy", "--root", str(self.repo), "--base", "main", "--editor", "x", "--ref", "main")[1]
+        signal = out[out.index("[정리 신호]"):]
+        self.assertIn("워크트리 2개 / 3개(본체 1 + 대장 1 + 통합 0 + 풀 1)", signal)
+        self.assertIn("다 들어간 것 1개: origin/claude/art-done", signal)
+        self.assertIn("남길 것: origin/claude/build-2300", signal, "빌드 설정이 이름으로 가리키는 분기는 지울 후보가 아니다")
+        self.assertNotIn("nice-hellman", signal)
+        self.assertIn("5줄 / 3줄 — 넘음", signal)
+        self.assertIn("날짜 보고 docs/qa 3개 / 5개", signal)
+        self.assertNotIn("3개 / 5개 — 넘음", signal)
+        extra = self.repo / ".claude" / "worktrees" / "scratch"
+        git(self.repo, "worktree", "add", "-q", "-b", "claude/scratch-note", str(extra))
+        git(self.repo, "worktree", "add", "-q", "--detach", str(self.repo / ".claude" / "worktrees" / "pool_a"))
+        out = run("tidy", "--root", str(self.repo), "--base", "main", "--editor", "x", "--ref", "main")[1]
+        self.assertIn("워크트리 4개 / 3개", out)
+        self.assertIn("설정 밖 nice-hellman-1d0883, scratch", out)
+
 
 # 저장소 폴더(main) 자리는 잡기 기본에서 빠졌다(2026-12-13). 메인 세션이 --slots로 명시해 잡을 때를 검사한다.
 M = ("--slots", "pool_a,pool_b,main")
