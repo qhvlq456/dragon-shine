@@ -3,7 +3,10 @@
   approved.py --root <확정본 폴더> add <종류>/<id> <파일|폴더> --why "근거"   확정본을 넣는다(있던 것은 휴지통으로)
   approved.py --root <확정본 폴더> check                                    빠짐·바뀜·목록에 없는 파일을 찾는다
   approved.py --root <확정본 폴더> is <파일>...                              확정본이 맞는지 내용으로 본다
-  approved.py --root <확정본 폴더> sweep <폴더|파일>... [--keep 무늬]... [--do]  확정본이 아닌 것을 보이고, --do면 휴지통으로
+  approved.py --root <확정본 폴더> sweep <폴더|파일>... [--keep 무늬]... [--do] [--script <폴더>]  확정본이 아닌 것을 보이고, --do면 휴지통으로
+      후보는 그림(.png·.gif)만. .py·.html·.json·.md·.pkl·.csv·.aseprite 등은 후보에서 빠지고 빠진 수만 한 줄로 알린다.
+      --script <폴더>: 직접 치우지 않고 그 폴더에 rows.csv·move.ps1 을 만든다(move.ps1 은 그림 외 확장자가 있으면 멈춤).
+  approved.py --selftest                                                    그림만 후보가 되는지 작은 예시로 시험
 
 어기면 종료 코드 1. 지우는 것은 모두 휴지통으로 간다(되살릴 수 있음).
 """
@@ -17,6 +20,7 @@ import shutil
 import sys
 from pathlib import Path
 
+PICTURE_EXT = {".png", ".gif"}  # 휴지통 후보로 올릴 수 있는 확장자(소문자). 그 외는 모두 후보 제외
 LFS_HEAD = b"version https://git-lfs"
 INDEX = "index.csv"
 FIELDS = ["item", "file", "sha256", "why", "date"]
@@ -124,8 +128,24 @@ def not_approved(root, paths):
     return [str(path) for path in paths if not Path(path).is_file() or digest(path) not in hashes]
 
 
+def is_picture(path):
+    return Path(path).suffix.lower() in PICTURE_EXT
+
+
+def split_pictures(files):
+    """(그림 파일, 그림 아니라 빠진 파일). 후보 목록·이동 스크립트가 같이 쓰는 단 하나의 규칙."""
+    files = list(files)
+    return [p for p in files if is_picture(p)], [p for p in files if not is_picture(p)]
+
+
 def sweep_list(root, places, keep=()):
-    """치울 파일과 문제. 확정본 폴더가 온전하지 않으면 치우지 않는다."""
+    """치울 파일(그림만)과 문제. 확정본 폴더가 온전하지 않으면 치우지 않는다."""
+    found, problems, _ = sweep_split(root, places, keep)
+    return found, problems
+
+
+def sweep_split(root, places, keep=()):
+    """sweep_list 와 같되 그림이 아니라 빠진 파일도 돌려준다: (치울 그림, 문제, 빠진 파일)."""
     problems, root, found = check(root), Path(root).resolve(), []
     for place in map(Path, places):
         place = place.resolve()
@@ -136,14 +156,71 @@ def sweep_list(root, places, keep=()):
         else:
             files = [place] if place.is_file() else sorted(p for p in place.rglob("*") if p.is_file())
             found += [p for p in files if not any(fnmatch.fnmatch(p.as_posix(), "*" + pattern) for pattern in keep)]
-    return found, problems
+    found, excluded = split_pictures(found)
+    return found, problems, excluded
+
+
+MOVE_PS1 = r'''# 휴지통(SendToRecycleBin)만 사용, 영구 삭제 없음. 그림(.png·.gif)만 옮긴다.
+Add-Type -AssemblyName Microsoft.VisualBasic
+$all = Import-Csv (Join-Path $PSScriptRoot 'rows.csv')
+$bad = @($all | Where-Object { @('.png', '.gif') -notcontains [IO.Path]::GetExtension($_.Path).ToLower() })
+if ($bad.Count -gt 0) {
+  Write-Host "그림(.png·.gif)이 아닌 파일이 $($bad.Count)개 있어 멈춤(아무것도 옮기지 않음):"
+  $bad | ForEach-Object { Write-Host "  $($_.Path)" }
+  return
+}
+$rows = $all | Where-Object { Test-Path -LiteralPath $_.Path }
+$mb = [math]::Round((($rows | Measure-Object { [double]$_.Len } -Sum).Sum) / 1MB, 2)
+Write-Host "휴지통으로 옮길 파일: $(@($rows).Count)개 / $mb MB"
+if ((Read-Host '진행하려면 yes 입력') -ne 'yes') { Write-Host '취소'; return }
+$ok = 0; $fail = 0
+foreach ($r in $rows) {
+  try { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($r.Path, 'OnlyErrorDialogs', 'SendToRecycleBin'); $ok++ }
+  catch { $fail++; Write-Host "실패: $($r.Path) $($_.Exception.Message)" }
+}
+Write-Host "완료: 이동 $ok개, 실패 $fail개"
+'''
+
+
+def write_move_script(folder, files, cls="sweep"):
+    """rows.csv + move.ps1 을 만든다. 그림이 아닌 파일은 올리지 않고 그 수를 돌려준다."""
+    pictures, excluded = split_pictures(files)
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / "rows.csv", "w", encoding="utf-8-sig", newline="") as fh:
+        writer = csv.writer(fh, quoting=csv.QUOTE_ALL)
+        writer.writerow(["Path", "Len", "Cls"])
+        writer.writerows([str(Path(p)).replace("/", "\\"), Path(p).stat().st_size, cls] for p in pictures)
+    (folder / "move.ps1").write_text(MOVE_PS1, encoding="utf-8-sig")
+    return len(pictures), len(excluded)
+
+
+def selftest():
+    import tempfile
+    names = ["a.png", "b.GIF", "c.py", "d.html", "e.json", "f.md", "g.pkl", "h.csv", "i.aseprite", "j"]
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        for name in names:
+            (tmp / name).write_bytes(b"x")
+        pictures, excluded = split_pictures(sorted(tmp.iterdir()))
+        assert sorted(p.name for p in pictures) == ["a.png", "b.GIF"], pictures
+        assert len(excluded) == 8, excluded
+        kept, left = write_move_script(tmp / "out", sorted(tmp.iterdir()))
+        assert (kept, left) == (2, 8)
+        rows = list(csv.DictReader(open(tmp / "out" / "rows.csv", encoding="utf-8-sig")))
+        assert {Path(r["Path"].replace("\\", "/")).suffix.lower() for r in rows} <= PICTURE_EXT
+        ps1 = (tmp / "out" / "move.ps1").read_text(encoding="utf-8-sig")
+        assert "'.png', '.gif'" in ps1 and "return" in ps1.split("Write-Host \"휴지통으로")[0]
+    print("자기 시험 통과: 그림만 후보, 그 외 8개 제외, move.ps1 멈춤 검사 포함")
+    return 0
 
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--root", required=True)
-    commands = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument("--root")
+    parser.add_argument("--selftest", action="store_true")
+    commands = parser.add_subparsers(dest="command")
     adding = commands.add_parser("add")
     adding.add_argument("item")
     adding.add_argument("source")
@@ -154,7 +231,12 @@ def main():
     sweeping.add_argument("places", nargs="+")
     sweeping.add_argument("--keep", action="append", default=[])
     sweeping.add_argument("--do", action="store_true")
+    sweeping.add_argument("--script")
     args = parser.parse_args()
+    if args.selftest:
+        return selftest()
+    if not args.root or not args.command:
+        parser.error("--root 와 명령이 필요하다(또는 --selftest)")
 
     if args.command == "add":
         problems = add(args.root, args.item, args.source, args.why)
@@ -166,10 +248,14 @@ def main():
         problems = not_approved(args.root, args.files)
         print("\n".join("확정본 아님: " + name for name in problems) or "모두 확정본")
     else:
-        found, problems = sweep_list(args.root, args.places, args.keep)
+        found, problems, excluded = sweep_split(args.root, args.places, args.keep)
         size = sum(p.stat().st_size for p in found) / 1e6
         print("\n".join(problems) if problems else "\n".join(map(str, found)))
-        if args.do and not problems:
+        print(f"그림(.png·.gif) 아니라 후보에서 제외: {len(excluded)}개")
+        if args.script and not problems:
+            kept, _ = write_move_script(args.script, found)
+            print(f"이동 스크립트 만듦: {Path(args.script) / 'move.ps1'} ({kept}개)")
+        elif args.do and not problems:
             for path in found:
                 trash(path)
         state = "문제가 있어 치우지 않음" if problems else "휴지통으로 보냄" if args.do else "목록만(치우려면 --do)"
