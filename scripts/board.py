@@ -528,14 +528,10 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         parser.add_argument("--who", default="", help="고치는 사람(대장 이름). 기록에 남는다")
 
 
-def roadmap_file(project: Project) -> Path:
-    return project.root / project.fallback.get("roadmap", "docs/ROADMAP.md")
-
-
 def refresh_html(project: Project) -> None:
     data = read(project.root)
     if data is not None:
-        board_html.write(project.root, data, roadmap_path=roadmap_file(project))
+        board_html.write(project.root, data)
 
 
 def run(args: argparse.Namespace, root: Path, config_names: tuple[str, ...], config: dict, docs: dict[str, str]) -> int:
@@ -549,7 +545,7 @@ def run(args: argparse.Namespace, root: Path, config_names: tuple[str, ...], con
             data = read(project.root)
             if data is None:
                 raise BoardError(NO_BOARD)
-            print(board_html.write(project.root, data, Path(args.out) if args.out else None, roadmap_file(project)))
+            print(board_html.write(project.root, data, Path(args.out) if args.out else None))
             return 0
         if args.action == "sync":
             lines = sync(project, fetch=not args.no_fetch)

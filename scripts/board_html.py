@@ -5,8 +5,9 @@
 from __future__ import annotations
 
 import html
+import importlib
 import json
-import re
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -44,73 +45,100 @@ def item_html(item: dict) -> str:
     return line
 
 
-ROW = re.compile(r"^\|\s*(M\d+)\s*\|([^|]*)\|([^|]*)\|")
 MARKS = (("✅", "#2e7d32"), ("⏳", "#d9a030"), ("▶", "#4a90d9"))
+ITEM_COLORS = {"✅": "#2e7d32", "🟡": "#d9a030", "⬜": "#666"}
+SCRIPT = (
+    "<script>function pick(id){document.querySelectorAll('.sec').forEach(e=>e.style.display=e.id==='ms-'+id?'block':'none');"
+    "document.querySelectorAll('.card').forEach(e=>e.classList.toggle('here',e.dataset.id===id))}</script>"
+)
 
 
-def roadmap(path: Path | None) -> tuple[list[tuple[str, str, str]], list[str]]:
-    if not path or not path.is_file():
-        return [], []
-    rows, later, in_later = [], [], False
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.startswith("## "):
-            in_later = "나중" in line
-            continue
-        row = ROW.match(line)
-        if row:
-            rows.append((row.group(1), row.group(2).strip(), row.group(3).strip()))
-        elif in_later and line.startswith("- "):
-            later.append(line[2:].split(" — 왜:")[0])
-    return rows, later
+def plan_of(root: Path):
+    try:
+        shine = sys.modules.get("shine") or importlib.import_module("shine")
+        return shine.load_plan(root)
+    except Exception:  # 계획을 못 읽어도 현황판은 보인다
+        return None
 
 
-def roadmap_html(path: Path | None, data: dict) -> str:
-    rows, later = roadmap(path)
-    if not rows:
-        return ""
-    items = data["items"]
-    landed = sum(i["step"] in STEPS[3:] for i in items)
-    cards = []
-    for name, status, topic in rows:
-        color = next((c for mark, c in MARKS if status.startswith(mark)), "#666")
-        here = name == (data.get("milestone") or "").split()[0] if data.get("milestone") else False
-        progress = f"<br>현황판 들어감 {landed}/{len(items)}" if here and items else ""
-        short = topic if len(topic) <= 120 else topic[:120] + "…"
+def phase_html(phase) -> str:
+    done = sum(i.state == "✅" for i in phase.items)
+    head = f'<div class="grp"><b>{html.escape(phase.title)}</b> — ✅ {done}/{len(phase.items)}'
+    head += f" · 완료 조건: {html.escape(phase.goal)}</div>" if phase.goal else "</div>"
+    rows = []
+    for item in phase.items:
+        color = ITEM_COLORS.get(item.state, "#555")
+        why = f'<div class="blk" style="color:#aaa">왜: {html.escape(item.why)}</div>' if item.why else ""
+        rows.append(f'<div class="it"><span class="tag" style="background:{color}">{item.state}</span>{html.escape(item.text)}</div>{why}')
+    return head + "".join(rows)
+
+
+def milestone_html(m, board_part: str) -> str:
+    out = [f"<h2>{m.id} — {html.escape(m.theme)}</h2><p>{html.escape(m.status)}</p>"]
+    if m.concept:
+        out.append(f"<p><b>한 줄 개념:</b> {html.escape(m.concept)}</p>")
+    if m.doc:
+        out.append(f'<p style="color:#888;font-size:12px">문서: {html.escape(m.doc)}</p>')
+    out.append(board_part)
+    out.extend(phase_html(ph) for ph in m.phases)
+    if not m.phases and not board_part:
+        out.append("<p>아직 세부 계획이 없습니다.</p>")
+    return "".join(out)
+
+
+def roadmap_html(plan, data: dict, board_part: str) -> str:
+    if plan is None or not plan.milestones:
+        return board_part
+    opened = (data.get("milestone") or "").split()[0] if data.get("milestone") else ""
+    active = opened or next((m.id for m in plan.milestones if "진행" in m.status), plan.milestones[0].id)
+    cards, secs = [], []
+    for m in plan.milestones:
+        color = next((c for mark, c in MARKS if m.status.startswith(mark)), "#666")
+        cls = "card here" if m.id == active else "card"
+        short = m.theme if len(m.theme) <= 90 else m.theme[:90] + "…"
         cards.append(
-            f'<div class="card{" here" if here else ""}" style="border-left-color:{color}" title="{html.escape(topic)}">'
-            f"<b>{name}</b> {html.escape(status)}{progress}<br>{html.escape(short)}</div>"
+            f'<div class="{cls}" data-id="{m.id}" onclick="pick(\'{m.id}\')" style="cursor:pointer;border-left-color:{color}">'
+            f"<b>{m.id}</b> {html.escape(m.status)}<br>{html.escape(short)}</div>"
         )
-    out = '<h2>마일스톤 전체</h2><div class="ms">' + "".join(cards) + "</div>"
-    if later:
-        out += "<h2>나중에 할 일</h2><ul class=\"later\">" + "".join(f"<li>{html.escape(t)}</li>" for t in later) + "</ul>"
-    return out
+        part = board_part if m.id == opened else ""
+        shown = "block" if m.id == active else "none"
+        secs.append(f'<div class="sec" id="ms-{m.id}" style="display:{shown}">{milestone_html(m, part)}</div>')
+    out = '<h2>마일스톤 (눌러서 보기)</h2><div class="ms">' + "".join(cards) + "</div>" + "".join(secs)
+    if plan.later:
+        later = "".join(f"<li>{html.escape(t.split(' — 왜:')[0])}</li>" for t in plan.later)
+        out += f'<h2>나중에 할 일</h2><ul class="later">{later}</ul>'
+    return out + SCRIPT
 
 
-def render(data: dict, now: str = "", roadmap_path: Path | None = None) -> str:
+def board_html(data: dict) -> str:
     items = data["items"]
+    if not items:
+        return ""
     owners = {a["area"]: a["owner"] for a in data.get("areas", [])}
     areas = list(dict.fromkeys([a["area"] for a in data.get("areas", [])] + [i["area"] for i in items]))
     legend = "".join(f'<span style="color:{COLORS[s]}">■ {s}</span>' for s in STEPS)
-    out = [
-        f"<!doctype html><meta charset=utf-8><title>현황판 — {html.escape(data.get('milestone') or '')}</title><style>{STYLE}</style>",
-        f"<h1>{html.escape(data.get('milestone') or '마일스톤 없음')}</h1>",
-        f"<p>갱신 {html.escape(str(data.get('updated', '')))}</p>",
-    ]
-    if now:
-        out.append(f"<p><b>지금 할 일:</b> {html.escape(now)}</p>")
-    out.append(roadmap_html(roadmap_path, data))
-    out.append(f"<h2>{html.escape(data.get('milestone') or '')} 현황판</h2>")
-    if items:
-        out.append(f'<p>전체 {len(items)}개 · {counts(items)}</p>{bar(items)}<div class="legend">{legend}</div>')
+    out = [f"<h3>현황판</h3><p>전체 {len(items)}개 · {counts(items)}</p>{bar(items)}<div class=\"legend\">{legend}</div>"]
     for area in areas:
         mine = [i for i in items if i["area"] == area]
         if not mine:
             continue
         landed = sum(i["step"] in STEPS[3:] for i in mine)
-        out.append(f"<h2>{html.escape(area)} <small>({len(mine)}개, 들어감 {landed} · {html.escape(owners.get(area, ''))})</small></h2>{bar(mine)}")
+        out.append(f"<h3>{html.escape(area)} <small>({len(mine)}개, 들어감 {landed} · {html.escape(owners.get(area, ''))})</small></h3>{bar(mine)}")
         for group in dict.fromkeys(i["group"] for i in mine):
             out.append(f'<div class="grp">{html.escape(group)}</div>')
             out.extend(item_html(i) for i in sorted((i for i in mine if i["group"] == group), key=lambda i: STEPS.index(i["step"]) if i["step"] in STEPS else len(STEPS)))
+    return "".join(out)
+
+
+def render(data: dict, now: str = "", plan=None) -> str:
+    out = [
+        f"<!doctype html><meta charset=utf-8><title>현황판 — {html.escape(data.get('milestone') or '')}</title><style>{STYLE}</style>",
+        f"<h1>{html.escape(getattr(plan, 'config', {}).get('name', '') if plan else '')} 진행 현황</h1>",
+        f"<p>갱신 {html.escape(str(data.get('updated', '')))}</p>",
+    ]
+    if now:
+        out.append(f"<p><b>지금 할 일:</b> {html.escape(now)}</p>")
+    out.append(roadmap_html(plan, data, board_html(data)))
     return "\n".join(out)
 
 
@@ -122,8 +150,8 @@ def now_text(root: Path) -> str:
     return now.get("text", "") if isinstance(now, dict) else str(now)
 
 
-def write(root: Path, data: dict, out: Path | None = None, roadmap_path: Path | None = None) -> Path:
+def write(root: Path, data: dict, out: Path | None = None) -> Path:
     path = out or root / ".shine" / "board.html"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render(data, now_text(root), roadmap_path), encoding="utf-8")
+    path.write_text(render(data, now_text(root), plan_of(root)), encoding="utf-8")
     return path
