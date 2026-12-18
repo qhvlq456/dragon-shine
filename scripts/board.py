@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Iterator
 
 import batch
+import board_html
 from shine_files import locked, shared_root, write_json
 
 STEPS = ("할 일", "만드는 중", "시험 통과", "합쳐짐", "끝남")
@@ -519,10 +520,18 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     start = actions.add_parser("start")
     start.add_argument("milestone")
     start.add_argument("--integrate", default="", help="통합 분기(기본: 설정 batch.integrate)")
+    page = actions.add_parser("html", help="현황판을 html 한 장으로(.shine/board.html, 바뀔 때마다 저절로 다시 씀)")
+    page.add_argument("--out", default="", help="다른 곳에 쓸 때만")
     close = actions.add_parser("close")
     close.add_argument("--carry", action="store_true", help="안 끝난 항목을 다음 마일스톤으로 넘김")
     for parser in (add, change, drop, stage, start, close):
         parser.add_argument("--who", default="", help="고치는 사람(대장 이름). 기록에 남는다")
+
+
+def refresh_html(root: Path) -> None:
+    data = read(root)
+    if data is not None:
+        board_html.write(root, data)
 
 
 def run(args: argparse.Namespace, root: Path, config_names: tuple[str, ...], config: dict, docs: dict[str, str]) -> int:
@@ -532,10 +541,21 @@ def run(args: argparse.Namespace, root: Path, config_names: tuple[str, ...], con
             return cmd_start(project, args, docs)
         if args.action == "close":
             return cmd_close(project, args, root)
-        if args.action == "sync":
-            print("\n".join(sync(project, fetch=not args.no_fetch)) or "현황판: 바뀐 단계 없음")
+        if args.action == "html":
+            data = read(project.root)
+            if data is None:
+                raise BoardError(NO_BOARD)
+            print(board_html.write(project.root, data, Path(args.out) if args.out else None))
             return 0
-        return {"add": cmd_add, "set": cmd_set, "drop": cmd_drop, "show": cmd_show, "stage": cmd_stage}[args.action](project, args)
+        if args.action == "sync":
+            lines = sync(project, fetch=not args.no_fetch)
+            refresh_html(project.root)
+            print("\n".join(lines) or "현황판: 바뀐 단계 없음")
+            return 0
+        code = {"add": cmd_add, "set": cmd_set, "drop": cmd_drop, "show": cmd_show, "stage": cmd_stage}[args.action](project, args)
+        if args.action != "show":
+            refresh_html(project.root)
+        return code
     except (BoardError, TimeoutError) as error:
         print(f"✗ {error}")
         return 1
