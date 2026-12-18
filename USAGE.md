@@ -16,7 +16,7 @@
 | `dragon-shine-editor-pool` | 켜 둔 유니티 에디터 몇 개를 차례로 나눠 씀 | "에디터 자리", "풀 비었어?" | `skills/` |
 | `dragon-shine-merge` | 여러 분기를 합칠 때 충돌을 미리 보고 종류별로 풂 | "병합해", "충돌 났어" | `skills/` |
 | `dragon-shine-scene-structure` | 씬은 뼈대만 남기고 부품은 프리팹과 풀로 | "하이어라키 정리", "풀링해" | `skills/` |
-| `dragon-shine-session-tidy` | 겹치거나 끝난 세션·워크트리·분기 정리 | "세션 정리", "git 정리" | `skills/` |
+| `dragon-shine-session-tidy` | 겹치거나 끝난 세션·워크트리·분기·문서 정리 | "세션 정리", "git 정리", "문서 중복" | `skills/` |
 | `dragon-shine-unattended` | 자리를 비운 동안 이어서 진행 | "무인으로 진행해", "자는 동안 해줘" | `skills/` |
 | 마일스톤 패널 | 채팅 오른쪽에 로드맵·Phase·자식 세션 표시 | 채팅 입력창에 `/shine` | `pane/` |
 | 언어 지킴이 | 사용자에게 보이는 글에 영어 문장이 섞이면 경고·차단 | 설치 후 자동 | `guard/` |
