@@ -528,10 +528,14 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         parser.add_argument("--who", default="", help="고치는 사람(대장 이름). 기록에 남는다")
 
 
-def refresh_html(root: Path) -> None:
-    data = read(root)
+def roadmap_file(project: Project) -> Path:
+    return project.root / project.fallback.get("roadmap", "docs/ROADMAP.md")
+
+
+def refresh_html(project: Project) -> None:
+    data = read(project.root)
     if data is not None:
-        board_html.write(root, data)
+        board_html.write(project.root, data, roadmap_path=roadmap_file(project))
 
 
 def run(args: argparse.Namespace, root: Path, config_names: tuple[str, ...], config: dict, docs: dict[str, str]) -> int:
@@ -545,16 +549,16 @@ def run(args: argparse.Namespace, root: Path, config_names: tuple[str, ...], con
             data = read(project.root)
             if data is None:
                 raise BoardError(NO_BOARD)
-            print(board_html.write(project.root, data, Path(args.out) if args.out else None))
+            print(board_html.write(project.root, data, Path(args.out) if args.out else None, roadmap_file(project)))
             return 0
         if args.action == "sync":
             lines = sync(project, fetch=not args.no_fetch)
-            refresh_html(project.root)
+            refresh_html(project)
             print("\n".join(lines) or "현황판: 바뀐 단계 없음")
             return 0
         code = {"add": cmd_add, "set": cmd_set, "drop": cmd_drop, "show": cmd_show, "stage": cmd_stage}[args.action](project, args)
         if args.action != "show":
-            refresh_html(project.root)
+            refresh_html(project)
         return code
     except (BoardError, TimeoutError) as error:
         print(f"✗ {error}")

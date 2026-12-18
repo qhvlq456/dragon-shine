@@ -38,3 +38,19 @@ class BoardHtmlTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RoadmapHtmlTest(unittest.TestCase):
+    def test_all_milestones_and_later_shown_current_marked(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "ROADMAP.md"
+            path.write_text(
+                "## 마일스톤\n| M1 | ✅ 완료 | 처음 |\n| M3 | ▶ 진행 중 | 밸런스 |\n| M4 | 후보 | 출시 |\n"
+                "## 나중에 할 일\n- 드래곤 두 마리 — 왜: 사용자\n",
+                encoding="utf-8",
+            )
+            page = board_html.render(DATA, "", path)
+            for name in ("M1", "M3", "M4"):
+                self.assertIn(f"<b>{name}</b>", page)
+            self.assertIn('class="card here"', page)
+            self.assertIn("<li>드래곤 두 마리</li>", page)
