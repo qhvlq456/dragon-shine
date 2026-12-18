@@ -31,14 +31,39 @@ def read(cwd: Path, commit: str) -> tuple[str, dict]:
     return "", {}
 
 
-def source(root: Path) -> str:
-    """개수를 읽을 커밋: 현황판이나 설정에 적힌 통합 분기. 통합 분기를 쓰지 않는 프로젝트는 본체가 꺼낸 커밋."""
-    name = (board.read(root) or {}).get("integrate") or next(
-        (found for place in (root, Path.cwd()) if (found := read(place, "HEAD")[1].get("batch", {}).get("integrate"))), "")
-    for ref in (f"refs/remotes/origin/{name}", f"refs/heads/{name}") if name else ():
+def integrate(root: Path, *given: str) -> str:
+    """지금 통합 분기 이름. 이름은 여러 곳에 적혀 늦게 바뀐다(옛 분기 설정·현황판·본체 main).
+    적힌 이름 중 분기가 있고 그 분기의 설정도 자기를 가리키는 것 가운데 가장 최근 커밋인 것. 없으면 있는 첫 이름, 그것도 없으면 빈 글.
+    2026-12-18: 현황판에 남은 옛 이름(claude/m3-integrate)을 꺼내다 `checkout --detach`가 실패했다."""
+    names = [*given, *(named(read(root, ref)[1]) for ref in ("HEAD", "origin/main")), (board.read(root) or {}).get("integrate", "")]
+    found = []
+    for name in dict.fromkeys(n for n in names if n):
+        ref = tip_ref(root, name)
+        if ref:
+            found.append((named(read(root, ref)[1]) == name, git_out(root, "log", "-1", "--format=%ct", ref), name))
+    valid = [item for item in found if item[0]]
+    return max(valid)[2] if valid else (found[0][2] if found else "")
+
+
+def named(config: dict) -> str:
+    return config.get("batch", {}).get("integrate", "")
+
+
+def tip_ref(root: Path, name: str) -> str:
+    for ref in (f"refs/remotes/origin/{name}", f"refs/heads/{name}"):
         if subprocess.run(["git", "rev-parse", "-q", "--verify", ref], cwd=root, capture_output=True).returncode == 0:
             return ref
-    return "HEAD"
+    return ""
+
+
+def git_out(root: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+
+
+def source(root: Path) -> str:
+    """개수를 읽을 커밋: 통합 분기. 통합 분기를 쓰지 않는 프로젝트는 본체가 꺼낸 커밋."""
+    name = integrate(root, *(named(read(Path.cwd(), "HEAD")[1]),))
+    return tip_ref(root, name) if name else "HEAD"
 
 
 def count(root: Path, section: str, key: str, default: int | None = None) -> int:

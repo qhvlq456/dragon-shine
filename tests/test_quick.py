@@ -151,7 +151,7 @@ class QuickTests(unittest.TestCase):
         (self.repo / "scene.txt").write_text("구움", encoding="utf-8")
         self.assertEqual(self.after_quick(0, (("T.A", "One", "Passed"),))[1], [{"T.A.One": 1}])
 
-    def run_batch(self, skips: list, rows: list[str]) -> batch.Outcome:
+    def run_batch(self, skips: list, rows: list[str], pure=None) -> batch.Outcome:
         tree = self.repo / ".claude" / "worktrees" / "pool_a"
         git(self.repo, "worktree", "add", "-q", "--detach", str(tree), "main")
         git(self.repo, "checkout", "-q", "-b", "a")
@@ -160,7 +160,7 @@ class QuickTests(unittest.TestCase):
         self.before_batch()
         editor = mock.Mock(prepare=lambda: None, run_tests=lambda groups, skip=None: skips.append(skip) or [batch.TestRow(n, "Passed", 0) for n in rows])
         sub = batch.Submission("a", "a", git(self.repo, "rev-parse", "HEAD"), ["One", "Nowhere"])
-        return batch.run_batch(self.repo, tree, "main", [sub], editor, self.CONFIG)["a"]
+        return batch.run_batch(self.repo, tree, "main", [sub], editor, self.CONFIG, pure=pure)["a"]
 
     def test_batch_leaves_out_what_passed_and_still_counts_it(self) -> None:
         self.before_batch = lambda: self.keep("T.A.One")
@@ -174,6 +174,55 @@ class QuickTests(unittest.TestCase):
         self.before_batch = lambda: None
         skips = []
         self.assertEqual((self.run_batch(skips, ["T.A.One"]).total, skips), (1, [None]))
+
+    def test_batch_runs_pure_tests_on_the_merged_commit_while_the_editor_builds(self) -> None:
+        called = []
+
+        def pure(sha: str) -> None:
+            called.append(sha)
+            quick.keep(self.repo, quick.key(self.repo, sha, self.CONFIG), {"T.A.One": 3})
+
+        self.before_batch = lambda: None
+        skips = []
+        out = self.run_batch(skips, ["T.B.Two"], pure)
+        self.assertEqual((out.status, out.total, skips, len(called)), ("통과", 4, [{"T.A.One": 3}], 1))
+
+    def test_batch_does_not_rerun_pure_tests_with_a_list(self) -> None:
+        self.before_batch = lambda: self.keep("T.A.One")
+        called, skips = [], []
+        self.run_batch(skips, ["T.B.Two"], called.append)
+        self.assertEqual((called, skips), ([], [{"T.A.One": 1}]))
+
+    def test_batch_runs_everything_when_merged_pure_tests_fail(self) -> None:
+        self.before_batch = lambda: None
+        skips = []
+        out = self.run_batch(skips, ["T.A.One"], lambda sha: "유니티 없는 시험 실패:\nT.A.One")
+        self.assertEqual((out.status, skips), ("통과", [None]))
+        self.assertIn("에디터가 전부 돌림", out.note)
+
+    def test_full_editor_pass_is_kept_for_the_commit_only_when_clean(self) -> None:
+        sha = git(self.repo, "rev-parse", "HEAD")
+        self.assertEqual(self.after_quick(0, (("T.A", "One", "Passed"),))[0], 0)
+        self.assertEqual(batch.full_passed(self.repo, self.repo, sha, self.CONFIG)["total"], 2)
+        (self.repo / "Code" / "a.cs").write_text("바뀜", encoding="utf-8")
+        git(self.repo, "commit", "-qam", "둘째")
+        (self.repo / "Code" / "b.cs").write_text("안 올림", encoding="utf-8")
+        self.after_quick(0, ())
+        self.assertIsNone(batch.full_passed(self.repo, self.repo, "HEAD", self.CONFIG), "커밋 안 한 파일이 있으면 남기지 않음")
+
+    def test_pure_test_command_runs_once_and_reports_what_the_editor_leaves_out(self) -> None:
+        (self.repo / "docs").mkdir()
+        self.script(0, (("T.A", "One", "Passed"),))
+        config = self.config()
+        (self.repo / "docs" / "shine.config.json").write_text(json.dumps({"batch": config}), encoding="utf-8")
+        git(self.repo, "add", "docs")
+        git(self.repo, "commit", "-qm", "설정")
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), self.heavy(), contextlib.chdir(self.repo):
+            self.assertEqual(crew.main(["pure-test", "--root", str(self.repo), "--who", "a"]), 0)
+            (self.repo / "Out" / "run.py").write_text("raise SystemExit(1)", encoding="utf-8")
+            self.assertEqual(crew.main(["pure-test", "--root", str(self.repo), "--who", "a"]), 0, "같은 내용은 다시 돌리지 않음")
+        self.assertIn("에디터에서 뺄 시험 1개", said.getvalue())
 
 
 if __name__ == "__main__":

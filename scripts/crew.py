@@ -4,6 +4,7 @@ name-check 이름          워크트리 이름 규칙(영어 한 단어, 겹치�
 lock take|free|show      에디터 하나를 여러 세션이 차례로 쓰기
 worktree check 폴더      세션을 닫기 전 점검(커밋 안 한 변경, 앞선 커밋)
 worktree rename 폴더 역할 브랜치 이름 바꾸기 + 폴더 옮기기(커밋 유지)
+pure-test                유니티 없는 순수 시험(quickTest, dotnet)을 지금 커밋으로 돌리고 기록한다. 같은 커밋의 pool submit·pool test --rest는 통과한 것을 에디터에서 뺀다
 pool submit              시험은 이걸로: 분기를 올려 두면 다른 분기와 한 묶음으로 합쳐 에디터 한 번으로 시험하고 결과를 준다(batch.py)
 pool take|free|show|leave 자리 직접 잡기(캡처·플레이 확인·측정만). 없으면 대기 줄, 잡고 풀 때 패널 기록. 임대가 끝나면 남이 거둘 수 있다(lease.py)
 pool test                잡은 자리에서 시험하고 저절로 푼다(--keep이면 안 풂)
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import hashlib
 import io
 import itertools
@@ -32,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Iterator
@@ -895,8 +898,16 @@ def test_slot(root: Path, slot: str, who: str, test_args: str, branch: str | Non
     if wrong:
         say(f"[실패] {wrong}. `pool take --branch {branch}`로 다시 꺼낸 뒤 시험할 것")
         return 1
-    config = read_config(tree, "HEAD") if rest else {}
-    reason = quick_first(root, tree, who, config) if rest else None
+    if not rest:
+        return run_slot(root, slot, who, test_args, None)
+    config = read_config(tree, "HEAD")
+    # 순수 시험(dotnet)은 에디터 밖에서 돈다: 에디터가 새로 고침·컴파일하는 동안 같이 돌리고 EditMode 직전에 기다린다(2026-12-18)
+    with ThreadPoolExecutor(max_workers=1) as side:
+        return run_slot(root, slot, who, test_args, (config, side.submit(quick_first, root, tree, who, config)))
+
+
+def run_slot(root: Path, slot: str, who: str, test_args: str, rest: tuple[dict, Future] | None) -> int:
+    lock, tree = pool_paths(root, slot)
     timer = pool_log.Timer(root, slot, who)
     unity = shutil.which("unity")
     if not unity:
@@ -919,6 +930,8 @@ def test_slot(root: Path, slot: str, who: str, test_args: str, branch: str | Non
         say(f"[실패] 테스트 전 빈 씬 열기: {blocked}")
         return 1
     if rest:
+        config, pending = rest
+        reason = pending.result()
         with timer("시험"):
             return run_rest(root, tree, UnityEditor(unity, root, slot), config, reason)
     # 열린 에디터에 보낸다. `unity test`는 새 에디터를 띄우려다 "이미 열려 있음"으로 실패한다(2026-12-13).
@@ -1115,8 +1128,9 @@ def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str, baked: b
         return key in batch.read_passed(root) and (results is None or quick.has(root, content))
 
     def changed() -> str | None:
-        dirty = quick.changed(cwd, sha, config) if baked else tracked_changes(cwd)
-        if git(cwd, "rev-parse", "HEAD").stdout.strip() != sha or dirty:
+        if baked:  # 구운 파일만 커밋됐을 수 있어 HEAD는 보지 않고, 순수 시험이 읽는 파일만 견준다
+            return "순수 시험이 읽는 파일이 올릴 커밋과 다름" if quick.changed(cwd, sha, config) else None
+        if git(cwd, "rev-parse", "HEAD").stdout.strip() != sha or tracked_changes(cwd):
             return f"{cwd}의 커밋이 올릴 커밋과 다르거나 커밋 안 한 변경이 있음. 그 분기의 워크트리에서 부를 것"
         return None
 
@@ -1148,6 +1162,26 @@ def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str, baked: b
     return None
 
 
+def cmd_pure_test(args: argparse.Namespace) -> int:
+    """지금 커밋으로 순수 시험을 돌리고 기록한다. 에디터·풀 자리를 쓰지 않는다."""
+    cwd = Path.cwd()
+    root = Path(args.root).resolve() if args.root else shine_files.shared_root(cwd)
+    sha = git(cwd, "rev-parse", "HEAD").stdout.strip()
+    config = read_config(cwd, sha)
+    if not config.get("quickTest"):
+        say('[실패] shine.config.json의 "batch"에 "quickTest"(유니티 없는 시험 명령)가 없음')
+        return 2
+    who = args.who or git(cwd, "branch", "--show-current").stdout.strip() or cwd.name
+    reason = quick_test(root, cwd, sha, config, who)
+    if reason:
+        say(f"[실패] {reason}")
+        return 1
+    listed = quick.covered(root, cwd, sha, config) or {}
+    say(f"[순수] {sha[:8]} 통과 · 에디터에서 뺄 시험 {sum(listed.values())}개(메서드 {len(listed)}). "
+        "같은 내용의 pool submit·pool test --rest는 이것을 다시 돌리지 않고 에디터에서 뺀다")
+    return 0
+
+
 def quick_first(root: Path, tree: Path, who: str, config: dict) -> str | None:
     """자리에 꺼낸 내용으로 유니티 없는 시험을 먼저 돌린다. 실패면 이유."""
     reason = quick_test(root, tree, git(tree, "rev-parse", "HEAD").stdout.strip(), config, who, baked=True)
@@ -1168,7 +1202,19 @@ def run_rest(root: Path, tree: Path, editor: UnityEditor, config: dict, reason: 
     say(f"[테스트] 에디터 {len(rows)} + 뺀 것 {left} = {len(rows) + left} · 실패 {len(failed)}" + ("" if skip else " (뺄 목록이 없어 전부 돌림)"))
     for row in failed:
         say(f"  실패: {row.name} — {row.message[:400]}")
-    return 1 if failed or reason else 0
+    if failed or reason:
+        return 1
+    remember_full(root, tree, config, len(rows) + left)
+    return 0
+
+
+def remember_full(root: Path, tree: Path, config: dict, total: int) -> None:
+    """에디터가 본 파일이 커밋과 같을 때만 그 커밋의 전체 통과로 남긴다(main push 훅이 이 기록을 본다)."""
+    dirty = quick.changed(tree, "HEAD", {**config, "quickPaths": config.get("testedPaths", [])})
+    if dirty:
+        say(f"[테스트] 커밋 안 한 변경 {len(dirty)}개({', '.join(dirty[:3])})가 있어 전체 통과로 남기지 않음")
+        return
+    batch.remember_full(root, tree, "HEAD", config, total)
 
 
 def why_not_together(root: Path) -> str:
@@ -1221,7 +1267,8 @@ def lead_batch(root: Path, args: argparse.Namespace, base: str, config: dict) ->
             say(f"[묶음] {slot}에서 {len(subs)}개 시작: {', '.join(s.who for s in subs)}")
             sys.stdout.flush()
             editor = UnityEditor(shutil.which("unity") or "unity", root, slot)
-            results = batch.run_batch(root, editor.tree, base, subs, editor, config, editor.timer, say)
+            pure = functools.partial(quick_test, root, editor.tree, config=config, who=BATCH_WHO, baked=True)
+            results = batch.run_batch(root, editor.tree, base, subs, editor, config, editor.timer, say, pure)
         except Exception as error:  # 한 묶음이 깨져도 자리와 올린 세션을 붙잡아 두지 않는다
             say(f"[실패] 묶음이 멈춤: {error}")
             results = {s.who: batch.Outcome("오류", f"묶음이 멈춤: {error}") for s in subs}
@@ -1259,7 +1306,8 @@ def cmd_submit(root: Path, args: argparse.Namespace) -> int:
         sys.stdout.flush()
         if args.no_wait:
             return 0
-        done = wait_result(root, args, sha, f"origin/{config['integrate']}", config)
+        # 올린 분기의 설정은 옛 통합 분기 이름일 수 있다: 지금 있는 통합 분기로 고른다(settings.integrate)
+        done = wait_result(root, args, sha, f"origin/{settings.integrate(root, config['integrate'])}", config)
     if done is None:
         say(f"[대기] {args.wait_minutes:.0f}분 안에 끝나지 않음. 올려 둔 것은 그대로이니 같은 명령을 다시 부를 것")
         return 2
@@ -1631,6 +1679,11 @@ def build_parser() -> argparse.ArgumentParser:
     heavy_run.add_argument("--root", help="개수를 읽을 프로젝트(기본 지금 폴더의 저장소). 설정이 없는 저장소에서 부를 때 준다")
     heavy_run.add_argument("--who", help="줄에 보일 이름(기본 현재 분기)")
     heavy_run.set_defaults(func=cmd_heavy)
+
+    pure = sub.add_parser("pure-test", help="유니티 없는 순수 시험을 지금 커밋으로 돌리고 기록(에디터 자리 안 씀)")
+    pure.add_argument("--root", help="기록을 둘 저장소(기본 지금 폴더의 저장소 본체)")
+    pure.add_argument("--who", help="무거운 시험 줄에 보일 이름(기본 현재 분기)")
+    pure.set_defaults(func=cmd_pure_test)
 
     tidy = sub.add_parser("tidy")
     tidy.add_argument("--root", required=True)

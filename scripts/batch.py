@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -240,6 +241,20 @@ def remember_passed(root: Path, key: str, total: int) -> None:
         shine_files.write_json(passed_path(root), dict(list(passed.items())[-KEEP_PASSED:]))
 
 
+def full_key(tree: Path, commit: str, config: dict) -> str:
+    return content_key(tree, commit, config.get("testedPaths", []))
+
+
+def remember_full(root: Path, tree: Path, commit: str, config: dict, total: int) -> None:
+    """에디터 전체 시험(순수 시험이 뺀 것 포함)이 그 커밋 내용으로 통과했다."""
+    remember_passed(root, full_key(tree, commit, config), total)
+
+
+def full_passed(root: Path, tree: Path, commit: str, config: dict) -> dict | None:
+    """그 커밋 내용(testedPaths)의 전체 통과 기록. 문서만 다른 커밋도 같은 기록이다."""
+    return read_passed(root).get(full_key(tree, commit, config))
+
+
 # ---------- 누구 것인지 ----------
 def changed_files(tree: Path, base: str, sub: Submission) -> set[str]:
     return {line for line in git(tree, "diff", "--name-only", f"{base}...{sub.sha}").stdout.splitlines() if line}
@@ -264,8 +279,10 @@ def blame(name: str, message: str, subs: list[Submission], files: dict[str, set[
 
 # ---------- 한 묶음 ----------
 class Batch:
-    def __init__(self, root: Path, tree: Path, base: str, editor: Editor, config: dict, step: Callable, say: Callable[[str], None]) -> None:
+    def __init__(self, root: Path, tree: Path, base: str, editor: Editor, config: dict, step: Callable, say: Callable[[str], None],
+                 pure: Callable[[str], str | None] | None = None) -> None:
         self.root, self.tree, self.editor, self.config, self.step, self.say = root, tree, editor, config, step, say
+        self.pure = pure
         self.base = must(tree, "rev-parse", f"{base}^{{commit}}")
         self.out: dict[str, Outcome] = {}
         self.note: list[str] = []
@@ -346,6 +363,22 @@ class Batch:
         self.commit_generated(baked)
         return None
 
+    def build_with_pure(self, subs: list[Submission], merged: str) -> str | None:
+        """합친 내용의 순수 시험 목록이 없으면 에디터가 굽는 동안 에디터 밖에서 순수 시험을 같이 돌린다(2026-12-18).
+        분기마다 통과한 목록은 합친 내용과 지문이 달라 쓸 수 없어, 없으면 에디터가 순수 시험까지 다 돌았다."""
+        if not self.pure or quick.covered(self.root, self.tree, merged, self.config) is not None:
+            return self.build(subs)
+        with ThreadPoolExecutor(max_workers=1) as side:
+            pending = side.submit(self.pure, merged)
+            problem = self.build(subs)
+            try:
+                failed = pending.result()
+            except Exception as error:  # 순수 시험이 못 돌아도 에디터가 전부 돌면 된다
+                failed = f"돌리지 못함: {error}"
+        if failed:
+            self.note.append("합친 커밋의 유니티 없는 시험이 통과하지 않아 에디터가 전부 돌림: " + failed.strip().splitlines()[0][:200])
+        return problem
+
     def failures(self, rows: list[TestRow]) -> list[tuple[str, str]]:
         return [(r.name, r.message) for r in rows if r.status == "Failed"]
 
@@ -401,7 +434,7 @@ class Batch:
             return self.accept(subs, known["total"])
         source_key = content_key(self.tree, "HEAD", paths)
         merged = must(self.tree, "rev-parse", "HEAD")
-        problem = self.build(subs)
+        problem = self.build_with_pure(subs, merged)
         if problem:
             subs = self.settle(subs, [("컴파일·굽기", problem)], [])
             if not subs:
@@ -468,9 +501,10 @@ class Batch:
 
 
 def run_batch(root: Path, tree: Path, base: str, subs: list[Submission], editor: Editor, config: dict,
-              step: Callable | None = None, say: Callable[[str], None] = lambda text: None) -> dict[str, Outcome]:
+              step: Callable | None = None, say: Callable[[str], None] = lambda text: None,
+              pure: Callable[[str], str | None] | None = None) -> dict[str, Outcome]:
     from contextlib import nullcontext
-    work = Batch(root, tree, base, editor, config, step or (lambda name: nullcontext()), say)
+    work = Batch(root, tree, base, editor, config, step or (lambda name: nullcontext()), say, pure)
     work.verify(subs)
     for outcome in work.out.values():
         outcome.note = " / ".join(text for text in [outcome.note, *dict.fromkeys(work.note)] if text)

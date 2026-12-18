@@ -245,6 +245,12 @@ def sync(project: Project, fetch: bool = True) -> list[str]:
     lines = []
     with editing(root, "sync") as edit:
         data = edit.data
+        import settings  # settings가 board를 읽는다: 서로 부르므로 여기서
+        now = settings.integrate(root, data["integrate"])
+        if now and now != data["integrate"]:
+            edit.log(f"통합 분기 바뀜: {data['integrate']} → {now}", None)
+            lines.append(f"통합 분기를 {now}로 고침(전에 적힌 {data['integrate'] or '없음'})")
+            data["integrate"] = now
         notes = project.refresh(data)
         history = History(root, data["integrate"])
         if not history.base:
