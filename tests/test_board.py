@@ -223,6 +223,25 @@ class BoardTests(unittest.TestCase):
         git(self.root, "branch", "-f", "job", "mix")
         self.assertEqual(self.synced_step(), "할 일")
 
+    def test_commit_naming_the_item_merges_it_without_a_branch(self) -> None:
+        self.ok("add", "화면", "창", "기사 칸을 위로")
+        self.ok("add", "화면", "창", "다른 일")
+        git(self.root, "checkout", "-q", "mix")
+        self.commit("능력치 탭 윗줄을 올림\n\n현황판: #1")
+        git(self.root, "checkout", "-q", "main")
+        self.ok("sync", "--no-fetch")
+        self.assertEqual(self.item(1)["step"], "합쳐짐", "분기 없이 다른 묶음에 섞여 들어간 일도")
+        self.assertEqual(self.item(2)["step"], "할 일", "이름이 안 적힌 항목은 그대로")
+
+    def test_stale_lists_old_items_with_likely_commits(self) -> None:
+        self.ok("add", "화면", "능력치 탭", "기사 칸을 위로", "--detail", "능력치 탭 윗줄 기사 칸")
+        git(self.root, "checkout", "-q", "mix")
+        self.commit("능력치 탭 맨 윗줄을 3px 올림")
+        git(self.root, "checkout", "-q", "main")
+        out = self.ok("stale", "--days", "0")
+        self.assertIn("#1", out)
+        self.assertIn("능력치 탭 맨 윗줄", out, "비슷한 커밋을 후보로 보여야 함")
+
     def test_sync_never_lowers_a_step(self) -> None:
         git(self.root, "branch", "job", "mix")
         self.work_on("job")

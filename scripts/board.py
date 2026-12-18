@@ -30,6 +30,13 @@ DEFAULT_STAGES_HEADING = "중간 단계"
 FEEDBACK_HERE = "지금"
 BAR_CELLS = 20
 NO_BOARD = "현황판이 아직 없음: board start <마일스톤> --integrate <통합 분기>"
+MENTION = re.compile(r"현황판\s*:?\s*((?:#\d+[\s,·]*)+)")  # 커밋 본문 "현황판: #26 #27" = 그 항목이 이 커밋으로 들어감
+STALE_DAYS = 3
+STALE_LOOKBACK_DAYS = 14  # 항목을 넣기 전에 이미 들어간 일도 찾도록
+STALE_TOP = 3
+STALE_MIN_HITS = 2
+PARTICLES = ("으로", "을", "를", "이", "가", "은", "는", "의", "로", "에", "와", "과", "도")
+STOP_WORDS = {"다시", "하기", "만들기", "정하기", "에서", "그리고", "사용자", "지금", "남은", "것", "한", "같이"}
 
 
 class BoardError(Exception):
@@ -209,8 +216,14 @@ class History:
         listed = git(root, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes/origin").stdout
         self.refs = dict(line.split() for line in listed.splitlines())
         self.base = self.tip(integrate, "refs/remotes/origin/", "refs/heads/") if integrate else ""
+        self.mentioned: dict[int, str] = {}
         if not self.base:
             return
+        for entry in git(root, "log", self.base, "--grep=현황판", "--format=%cs%x1f%B%x1e").stdout.split("\x1e"):
+            day, _, body = entry.strip().partition("\x1f")
+            for found in MENTION.finditer(body):
+                for number in re.findall(r"#(\d+)", found.group(1)):
+                    self.mentioned[int(number)] = max(day, self.mentioned.get(int(number), ""))
         self.inside = set(git(root, "rev-list", self.base).stdout.split())
         self.own_line = set(git(root, "rev-list", "--first-parent", self.base).stdout.split())
         passed = [sha for sha in batch.passed_commits(root) if sha not in self.inside]
@@ -218,6 +231,10 @@ class History:
 
     def tip(self, branch: str, *order: str) -> str:
         return next((self.refs[place + branch] for place in order or ("refs/heads/", "refs/remotes/origin/") if place + branch in self.refs), "")
+
+    def named(self, item: dict) -> bool:
+        """통합 분기의 커밋이 "현황판: #번호"로 이 항목을 적었나(항목을 넣은 날 뒤의 커밋만: 지난 마일스톤 번호와 섞이지 않게)."""
+        return self.mentioned.get(item["id"], "") >= item.get("added", "9999")
 
     def step(self, item: dict) -> str:
         """git이 보여 주는 단계. 알 수 없으면 빈 글. 통합 분기 밖에서 본 커밋은 item["tip"]에 적어 둔다."""
@@ -257,14 +274,53 @@ def sync(project: Project, fetch: bool = True) -> list[str]:
         if not history.base:
             return notes + ["통합 분기를 찾지 못해 단계를 올리지 않음"]
         for item in data["items"]:
-            if not item["branch"] or item["step"] in (MERGED, DONE):
+            if item["step"] in (MERGED, DONE) or not (item["branch"] or history.named(item)):
                 continue
-            step = history.step(item)
+            step = MERGED if history.named(item) else history.step(item)
             if step and STEPS.index(step) > STEPS.index(item["step"]):
                 edit.log(f"{item['step']} → {step}", item)
                 lines.append(f"#{item['id']} {item['title']}: {item['step']} → {step}")
                 item["step"] = step
     return lines + notes
+
+
+# ---------- 오래 멈춘 항목 ----------
+def keywords(text: str) -> set[str]:
+    words = set()
+    for word in re.findall(r"[0-9A-Za-z가-힣]{2,}", text):
+        for tail in PARTICLES:
+            if word.endswith(tail) and len(word) - len(tail) >= 2:
+                word = word[: -len(tail)]
+                break
+        if word not in STOP_WORDS:
+            words.add(word)
+    return words
+
+
+def cmd_stale(project: Project, args: argparse.Namespace) -> int:
+    """할 일·만드는 중에 오래 있는 항목마다 통합 분기에서 비슷한 커밋을 찾아 후보로 보인다. 판정은 읽는 사람(AI)이 한다."""
+    data = read(project.root)
+    if data is None:
+        raise BoardError(NO_BOARD)
+    history = History(project.root, data["integrate"])
+    if not history.base:
+        raise BoardError("통합 분기를 찾지 못함")
+    cutoff = (dt.date.today() - dt.timedelta(days=args.days)).isoformat()
+    waiting = [i for i in data["items"] if i["step"] in (TODO, MAKING) and i.get("added", "") <= cutoff]
+    if not waiting:
+        print(f"{args.days}일 넘게 멈춘 항목 없음")
+        return 0
+    oldest = min(i.get("added", "") or cutoff for i in waiting)
+    since = (dt.date.fromisoformat(oldest) - dt.timedelta(days=STALE_LOOKBACK_DAYS)).isoformat()
+    subjects = git(project.root, "log", history.base, f"--since={since}", "--no-merges", "--format=%h %cs %s").stdout.splitlines()
+    for item in waiting:
+        words = keywords(" ".join((item["title"], item["group"], item.get("detail", "")[:120])))
+        scored = sorted(((sum(w in line for w in words), line) for line in subjects), key=lambda pair: -pair[0])
+        hits = [line for score, line in scored[:STALE_TOP] if score >= STALE_MIN_HITS]
+        print(f"#{item['id']} {item['title']} ({item['step']}, {item.get('added', '?')}부터)")
+        print("\n".join(f"   후보 {line[:100]}" for line in hits) or "   후보 없음")
+    print("맞으면: board set N --step 합쳐짐 --detail \"<커밋>\". 다음부터는 커밋 본문에 \"현황판: #N\"")
+    return 0
 
 
 # ---------- 명령 ----------
@@ -522,6 +578,8 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     start.add_argument("--integrate", default="", help="통합 분기(기본: 설정 batch.integrate)")
     page = actions.add_parser("html", help="현황판을 html 한 장으로(.shine/board.html, 바뀔 때마다 저절로 다시 씀)")
     page.add_argument("--out", default="", help="다른 곳에 쓸 때만")
+    stale = actions.add_parser("stale", help="오래 멈춘 할 일·만드는 중 항목과 비슷한 커밋 후보")
+    stale.add_argument("--days", type=int, default=STALE_DAYS)
     close = actions.add_parser("close")
     close.add_argument("--carry", action="store_true", help="안 끝난 항목을 다음 마일스톤으로 넘김")
     for parser in (add, change, drop, stage, start, close):
@@ -552,8 +610,8 @@ def run(args: argparse.Namespace, root: Path, config_names: tuple[str, ...], con
             refresh_html(project)
             print("\n".join(lines) or "현황판: 바뀐 단계 없음")
             return 0
-        code = {"add": cmd_add, "set": cmd_set, "drop": cmd_drop, "show": cmd_show, "stage": cmd_stage}[args.action](project, args)
-        if args.action != "show":
+        code = {"add": cmd_add, "set": cmd_set, "drop": cmd_drop, "show": cmd_show, "stage": cmd_stage, "stale": cmd_stale}[args.action](project, args)
+        if args.action not in ("show", "stale"):
             refresh_html(project)
         return code
     except (BoardError, TimeoutError) as error:
