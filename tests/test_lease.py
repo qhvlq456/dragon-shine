@@ -177,6 +177,15 @@ class LeaseTests(test_crew.WorktreeTests):
         self.assertEqual(crew.open_batch(self.repo, args, "main"), "pool_a")
         self.assertEqual(self.holder(), crew.BATCH_WHO)
 
+    def test_any_waiter_runs_what_others_left_in_the_inbox(self) -> None:
+        # 올린 쪽의 기다림이 꺼져도, 살아 있는 다른 기다림이 빈 자리에서 대신 돌린다
+        self.setting(batch={"integrate": "main"}, editors={"pool": 1})
+        git(self.repo, "remote", "add", "origin", str(self.repo))
+        crew.batch.put(self.repo, crew.batch.Submission("gone", "main", git(self.repo, "rev-parse", "main")))
+        args = crew.build_parser().parse_args(["pool", "submit", "--root", str(self.repo), "--who", "alive"])
+        self.assertEqual(crew.open_batch(self.repo, args, "main"), "pool_a")
+        self.assertEqual(self.holder(), crew.BATCH_WHO)
+
     def test_lock_from_the_old_tool_starts_its_lease_when_someone_asks(self) -> None:
         self.lock.parent.mkdir(parents=True, exist_ok=True)
         self.lock.write_text(f"old {(self.clock - timedelta(minutes=99)).isoformat(timespec='seconds')}", encoding="utf-8")

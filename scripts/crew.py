@@ -1232,13 +1232,14 @@ def why_not_together(root: Path) -> str:
 
 
 def open_batch(root: Path, args: argparse.Namespace, base: str) -> str:
-    """내가 올린 것을 돌릴 자리를 잡는다. 못 잡으면 빈 글. 진행자 잠금을 쥐고 부른다."""
+    """올라온 것(내 것이든 남의 것이든)을 돌릴 자리를 잡는다. 못 잡으면 빈 글. 진행자 잠금을 쥐고 부른다.
+    올린 쪽의 기다림이 꺼져도 살아 있는 아무 기다림이 대신 돌려, 빈 자리가 놀지 않게 한다."""
     batch.recover(root)
     for slot in held_slots(root):
         if read_lock(pool_paths(root, slot)[0])[0] == BATCH_WHO and not batch.alive(root, slot):
             say(f"[묶음] {slot}: 돌리던 프로그램이 죽어 자리를 돌려받음")
             free_slot(root, slot)
-    if batch.file_of(args.who) not in [path.name for path in batch.ready(root)]:
+    if not batch.ready(root):
         return ""
     if why_not_together(root):
         leave_queue(root, BATCH_WHO)  # 줄 앞에 선 채 쉬면 빈 자리를 아무도 못 잡는다
