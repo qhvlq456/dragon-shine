@@ -460,9 +460,28 @@ class Batch:
         else:
             for key in {content_key(self.tree, "HEAD", paths), source_key} - {""}:
                 remember_passed(self.root, key, total)
-        with heavy.playing("묶음") if any(s.playmode for s in subs) else contextlib.nullcontext():
-            subs = self.play(subs)
+        with heavy.playing("묶음") if any(s.playmode for s in subs) or self.config.get("playmodeAll") else contextlib.nullcontext():
+            subs = self.play_all(self.play(subs))
         self.accept(subs, total)
+
+    def play_all(self, subs: list[Submission]) -> list[Submission]:
+        """화면·코드가 바뀐 묶음은 이름을 안 올려도 PlayMode 전체를 돈다.
+        2026-12-20: 이름을 올린 것만 돌아, 창이 안 열리는 결함이 EditMode 전체 통과로 지나갔다."""
+        name = self.config.get("playmodeAll", "")
+        paths = tuple(self.config.get("playmodePaths", ["Assets"]))
+        if not subs or not name:
+            return subs
+        if not any(s.bake or any(f.startswith(paths) for f in changed_files(self.tree, self.base, s)) for s in subs):
+            return subs
+        with self.step("시험"):
+            rows = self.editor.run_playmode(name)
+        failed = [(name, "돌지 않음")] if not rows else self.failures(rows)
+        if not failed:
+            return subs
+        for sub in subs:
+            self.out[sub.who] = Outcome("실패", "PlayMode 전체 실패(누구 것인지 가리지 않음, 통합 분기에 원래 있던 실패일 수 있음)", failed)
+        self.note.append(f"PlayMode 전체 실패 {len(failed)}개")
+        return []
 
     def play(self, subs: list[Submission]) -> list[Submission]:
         """올라온 PlayMode 시험. 이름을 올린 분기만 책임진다(다시 합치지 않음)."""
