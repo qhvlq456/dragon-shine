@@ -342,7 +342,7 @@ class Batch:
         if not paths:
             return
         must(self.tree, "add", "-A", "--pathspec-from-file=-", stdin="\n".join(paths))
-        must(self.tree, "commit", "-qm", "묶음 생성물: 에디터가 만든 " + ("씬·프리팹·.meta" if baked else ".meta"))
+        must(self.tree, "commit", "-qm", "묶음 생성물: 에디터가 만든 " + ("씬·프리팹·.meta" if baked else ".meta") + "\n\n현황판: 없음")
         self.note.append(f"생성물 {len(paths)}개 포함")
 
     def build(self, subs: list[Submission]) -> str | None:
