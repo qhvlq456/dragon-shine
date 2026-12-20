@@ -6,6 +6,7 @@
   approved.py --root <확정본 폴더> sweep <폴더|파일>... [--keep 무늬]... [--do] [--script <폴더>]  확정본이 아닌 것을 보이고, --do면 휴지통으로
       후보는 그림(.png·.gif)만. .py·.html·.json·.md·.pkl·.csv·.aseprite 등은 후보에서 빠지고 빠진 수만 한 줄로 알린다.
       --script <폴더>: 직접 치우지 않고 그 폴더에 rows.csv·move.ps1 을 만든다(move.ps1 은 그림 외 확장자가 있으면 멈춤).
+  approved.py --root <확정본 폴더> rehash <파일>... --why "근거"           도구 파일(.py 등) 항목만 해시를 현재 내용으로 갱신(그림 확장자는 거부, 폴더 교체 없음)
   approved.py --selftest                                                    그림만 후보가 되는지 작은 예시로 시험
 
 어기면 종료 코드 1. 지우는 것은 모두 휴지통으로 간다(되살릴 수 있음).
@@ -123,6 +124,32 @@ def check(root):
     return problems + ["목록에 없는 파일: " + name for name in extra if name not in known]
 
 
+ART_EXT = {".png", ".gif", ".aseprite", ".jpg", ".jpeg", ".webp"}
+
+
+def rehash(root, files, why):
+    """목록에 있는 도구 파일 항목의 해시·근거만 현재 내용으로 바꾼다. 그림 확장자는 거부. 파일은 건드리지 않는다."""
+    if not why.strip():
+        return ["근거(--why)가 비었다"]
+    rows = read_index(root)
+    by_file = {row["file"]: row for row in rows}
+    names = [Path(f).as_posix().replace(str(Path(root).as_posix()).rstrip("/") + "/", "") for f in files]
+    problems = []
+    for name in names:
+        if name not in by_file:
+            problems.append("목록에 없다: " + name)
+        elif Path(name).suffix.lower() in ART_EXT:
+            problems.append("그림 파일은 해시 갱신 불가(add로 확정): " + name)
+        elif not (Path(root) / name).is_file():
+            problems.append("파일이 없다: " + name)
+    if problems:
+        return problems
+    for name in names:
+        by_file[name].update(sha256=digest(Path(root) / name), why=why, date=datetime.date.today().isoformat())
+    write_index(root, rows)
+    return []
+
+
 def not_approved(root, paths):
     hashes = {row["sha256"] for row in read_index(root)}
     return [str(path) for path in paths if not Path(path).is_file() or digest(path) not in hashes]
@@ -225,6 +252,9 @@ def main():
     adding.add_argument("item")
     adding.add_argument("source")
     adding.add_argument("--why", required=True)
+    rehashing = commands.add_parser("rehash")
+    rehashing.add_argument("files", nargs="+")
+    rehashing.add_argument("--why", required=True)
     commands.add_parser("check")
     commands.add_parser("is").add_argument("files", nargs="+")
     sweeping = commands.add_parser("sweep")
@@ -241,6 +271,9 @@ def main():
     if args.command == "add":
         problems = add(args.root, args.item, args.source, args.why)
         print("\n".join(problems) or "넣음: " + args.item)
+    elif args.command == "rehash":
+        problems = rehash(args.root, args.files, args.why)
+        print("\n".join(problems) or f"해시 갱신: {len(args.files)}개")
     elif args.command == "check":
         problems = check(args.root)
         print("\n".join(problems) or f"확정본 {len(read_index(args.root))}개 모두 맞음")
