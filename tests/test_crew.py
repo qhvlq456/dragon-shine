@@ -664,3 +664,56 @@ class PoolTests(WorktreeTests):
         code, out = run("pool", "take", "--root", root, "--who", "a", *slots)
         self.assertEqual(code, 0)
         self.assertIn("이미 pool_a", out)
+
+
+class PrecheckTests(unittest.TestCase):
+    """pool submit 사전 점검(precheck.py)."""
+
+    def repo(self, tmp: str) -> Path:
+        root = Path(tmp)
+        git(root, "init", "-q", "-b", "base")
+        git(root, "config", "user.email", "a@b.c")
+        git(root, "config", "user.name", "t")
+        (root / "Assets").mkdir()
+        (root / "Assets" / "t.xlsx").write_bytes(b"0")
+        (root / "Assets" / "A.cs").write_text("class A {}\n", encoding="utf-8")
+        git(root, "add", "-A")
+        git(root, "commit", "-qm", "init")
+        git(root, "checkout", "-qb", "mine")
+        return root
+
+    def commit(self, root: Path, name: str, text: str) -> str:
+        (root / name).write_text(text, encoding="utf-8")
+        git(root, "add", "-A")
+        git(root, "commit", "-qm", name)
+        return git(root, "rev-parse", "HEAD").strip()
+
+    def test_bake_required_for_builder_and_serialized_field(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.repo(tmp)
+            sha = self.commit(root, "Assets/GameSceneBuilder.cs", "class B {}\n")
+            self.assertIn("--bake", crew.precheck.bake_reason(root, "base", sha, False))
+            self.assertIsNone(crew.precheck.bake_reason(root, "base", sha, True))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.repo(tmp)
+            sha = self.commit(root, "Assets/A.cs", "class A {\n    [SerializeField] int x;\n}\n")
+            self.assertIn("직렬화", crew.precheck.bake_reason(root, "base", sha, False))
+
+    def test_plain_code_needs_no_bake(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.repo(tmp)
+            sha = self.commit(root, "Assets/A.cs", "class A { int x; }\n")
+            self.assertIsNone(crew.precheck.bake_reason(root, "base", sha, False))
+
+    def test_xlsx_changed_on_both_sides_is_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.repo(tmp)
+            mine = self.commit(root, "Assets/t.xlsx", "1")
+            self.assertIsNone(crew.precheck.xlsx_reason(root, "base", mine))
+            git(root, "checkout", "-q", "base")
+            self.commit(root, "Assets/t.xlsx", "2")
+            self.assertIn("겹쳐", crew.precheck.xlsx_reason(root, "base", mine))
+
+    def test_busy_warning(self) -> None:
+        self.assertIn("heavy", crew.precheck.busy_warning(["a"], [{"who": "a", "running": True}]))
+        self.assertIsNone(crew.precheck.busy_warning(["a"], [{"who": "b", "running": True}]))

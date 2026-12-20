@@ -47,6 +47,7 @@ import heavy  # noqa: E402
 import lease  # noqa: E402
 import memory  # noqa: E402
 import pool_log  # noqa: E402
+import precheck  # noqa: E402
 import quick  # noqa: E402
 import settings  # noqa: E402
 import shine_files  # noqa: E402
@@ -1282,6 +1283,22 @@ def lead_batch(root: Path, args: argparse.Namespace, base: str, config: dict) ->
     return True
 
 
+def submit_precheck(root: Path, args: argparse.Namespace, cwd: Path, branch: str, sha: str, config: dict) -> str | None:
+    """시험을 올리기 전 점검(precheck.py). 걸리면 한 줄 이유, 경고만이면 출력하고 None."""
+    base = f"origin/{settings.integrate(root, config['integrate'])}"
+    if not git(cwd, "rev-parse", "-q", "--verify", f"{base}^{{commit}}").stdout.strip():
+        return None
+    reason = precheck.bake_reason(cwd, base, sha, args.bake) or precheck.xlsx_reason(cwd, base, sha)
+    if reason:
+        return reason
+    with heavy.locked(heavy.folder() / "state"):
+        tickets = [info for _, info in heavy.live(heavy.QUEUE)]
+    warning = precheck.busy_warning([branch, args.who], tickets)
+    if warning:
+        say(warning)
+    return None
+
+
 def cmd_submit(root: Path, args: argparse.Namespace) -> int:
     """분기를 묶음에 올리고 결과를 기다린다(백그라운드로 한 번만 부른다)."""
     cwd = Path.cwd()
@@ -1298,6 +1315,10 @@ def cmd_submit(root: Path, args: argparse.Namespace) -> int:
     done = batch.take_result(root, args.who, sha)
     if done is None:
         wanted_slots(root, args)  # 설정이 잘못됐으면 시험을 돌리기 전에 멈춘다
+        problem = submit_precheck(root, args, cwd, branch, sha, config)
+        if problem:
+            say(f"[막음] {problem}")
+            return 1
         reason = quick_test(root, cwd, sha, config, args.who)
         if reason:
             say(f"[실패] {reason}")
