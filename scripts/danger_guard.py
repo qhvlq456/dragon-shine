@@ -177,7 +177,10 @@ class Guard:
         sha = git(cwd, "rev-parse", "-q", "--verify", f"{source}^{{commit}}").stdout.strip()
         if not sha:
             return ""  # git이 스스로 거절한다
-        config = settings.read(cwd, sha)[1].get("batch", {})
+        where, whole = settings.read(cwd, sha)
+        if not where:
+            return ""  # 시험 풀이 없는 저장소(이 스킬 저장소 등)에는 게임의 전체 시험 규칙이 해당 없음(사용자 허락 2026-12-20)
+        config = whole.get("batch", {})
         root = shine_files.shared_root(cwd)
         if batch.full_passed(root, cwd, sha, config):
             return ""
