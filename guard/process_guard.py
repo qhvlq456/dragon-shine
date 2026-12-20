@@ -2,7 +2,8 @@
 
 사용: python guard/process_guard.py check         # PreToolUse 훅(표준 입력 JSON)
       python guard/process_guard.py clean         # 지금 정리(--dry-run이면 세기만)
-      python guard/process_guard.py clean --hook  # Stop 훅(10분에 한 번만)
+      python guard/process_guard.py clean --hook  # Stop 훅(10분에 한 번만, CPU가 높으면 기록도)
+      python guard/process_guard.py cpu           # CPU 높았던 때 기록 보기(~/.claude/.process-guard/cpu_high.csv)
 끄기: 환경변수 PROCESS_GUARD_OFF=1
 """
 import argparse
@@ -33,6 +34,24 @@ QUERY = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;$n=Get-Date;"
          "id=$_.ProcessId;parent=$_.ParentProcessId;name=$_.Name;command=$_.CommandLine;"
          "age=($n-$_.CreationDate).TotalMinutes}})")
 CLEANABLE = {"bash.exe", "tail.exe"}
+# CPU가 이 값을 넘으면 누가 썼는지 남긴다(사용자 2026-12-20 "CPU 100%가 빈번"). 예전 원인은 세션마다 뜬 유니티 MCP.
+CPU_HIGH_PERCENT = 85
+CPU_TOP = 8
+CPU_LOG = STAMP.parent / "cpu_high.csv"
+CPU_QUERY = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+             "$t=(Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter \"Name='_Total'\").PercentProcessorTime;"
+             "$p=Get-CimInstance Win32_PerfFormattedData_PerfProc_Process|Where-Object{$_.Name -notin '_Total','Idle'}|"
+             "Sort-Object PercentProcessorTime -Descending|Select-Object -First %d|ForEach-Object{\"$($_.Name)=$($_.PercentProcessorTime)\"};"
+             "ConvertTo-Json -Compress @{total=$t;top=@($p)}" % CPU_TOP)
+MCP_HOSTS = {"uvx.exe", "uv.exe", "python.exe", "aseprite-live-mcp.exe"}
+# 세션마다 늘어나는 것들(셸 명령 글자에 걸리지 않게 프로그램 이름까지 본다). 수가 기록에 남으면 원인을 바로 안다.
+COUNTED = (("unity_mcp", lambda p: p["name"].lower() == "unity.exe" and " mcp" in (p.get("command") or "")),
+           ("aseprite_mcp", lambda p: p["name"].lower() in MCP_HOSTS and "aseprite-live-mcp" in (p.get("command") or "")),
+           ("unity_editor", lambda p: p["name"] == "Unity.exe" and "AssetImportWorker" not in (p.get("command") or "")),
+           ("import_worker", lambda p: p["name"] == "Unity.exe" and "AssetImportWorker" in (p.get("command") or "")),
+           ("claude_code", lambda p: p["name"].lower() == "claude.exe" and "claude-code" in (p.get("command") or "")),
+           ("dotnet", lambda p: p["name"].lower() == "dotnet.exe"),
+           ("python", lambda p: p["name"].lower() == "python.exe"))
 
 
 def to_native(path: str, cwd: str) -> Path:
@@ -115,6 +134,8 @@ def clean(dry_run: bool, from_hook: bool) -> int:
         processes = json.loads(out.decode("utf-8-sig"))
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return 0
+    if from_hook:
+        record_cpu(processes)
     found = targets(processes)
     if not dry_run:
         for start in range(0, len(found), 100):
@@ -126,14 +147,42 @@ def clean(dry_run: bool, from_hook: bool) -> int:
     return 0
 
 
+def record_cpu(processes: list) -> None:
+    """CPU가 높을 때만 한 줄: 시각, 전체 %, 많이 쓴 프로세스, 세션마다 늘어나는 것들의 수."""
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", CPU_QUERY],
+                             capture_output=True, timeout=20).stdout
+        load = json.loads(out.decode("utf-8-sig"))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return
+    if int(load.get("total") or 0) < CPU_HIGH_PERCENT:
+        return
+    counts = " ".join(f"{name}={sum(1 for p in processes if test(p))}" for name, test in COUNTED)
+    fresh = not CPU_LOG.is_file()
+    with CPU_LOG.open("a", encoding="utf-8") as log:
+        if fresh:
+            log.write("time,total,top,counts\n")
+        log.write(f"{time.strftime('%Y-%m-%d %H:%M')},{load['total']},{' '.join(load.get('top') or [])},{counts}\n")
+
+
+def show_cpu() -> int:
+    if not CPU_LOG.is_file():
+        print("CPU가 높았던 기록 없음")
+        return 0
+    print("\n".join(CPU_LOG.read_text(encoding="utf-8").splitlines()[-20:]))
+    return 0
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["check", "clean"])
+    parser.add_argument("mode", choices=["check", "clean", "cpu"])
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--hook", action="store_true")
     args = parser.parse_args()
+    if args.mode == "cpu":
+        return show_cpu()
     return check() if args.mode == "check" else clean(args.dry_run, args.hook)
 
 
