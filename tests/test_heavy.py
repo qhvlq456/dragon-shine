@@ -114,6 +114,17 @@ class HeavyTests(unittest.TestCase):
         self.assertEqual(self.lines(), [f"{who} {step}" for who in "abc" for step in ("시작", "끝")])
         self.assertIn("도는 중: 없음 | 기다림: 없음", heavy.describe())
 
+    def test_command_that_never_ends_is_stopped_and_gives_the_seat_back(self) -> None:
+        with tempfile.TemporaryFile() as out:
+            with heavy.seat("a", "멈춘 시험", lambda: heavy.Limit(1, 1), print) as seat:
+                begun = time.monotonic()
+                code = seat.run([sys.executable, "-c", "import time; time.sleep(600)"], Path.cwd(), out, 1)
+            out.seek(0)
+            self.assertIn("멈춤", out.read().decode("utf-8"))
+        self.assertEqual(code, heavy.TIMED_OUT)
+        self.assertLess(time.monotonic() - begun, WAIT_SECONDS)
+        self.assertIn("도는 중: 없음", heavy.describe())
+
     def test_exit_code_and_arguments_pass_through(self) -> None:
         child = self.start("a", sys.executable, "-c", "import sys; print(sys.argv[1:]); sys.exit(37)", "--who", "--", "한 글")
         out = child.communicate(timeout=WAIT_SECONDS)[0]

@@ -10,6 +10,7 @@ import shine_files
 
 LEFT_LOCK_SECONDS = 3 * 60  # 자리를 혼자 쥔 뒤에도 이만큼 그대로면 도는 git의 것이 아니다
 STALL_SECONDS = 10 * 60
+LONG_BATCH_MINUTES = 60
 
 
 class Stalled(Exception):
@@ -29,6 +30,20 @@ def clear_left_index_lock(tree: Path) -> bool:
     except OSError:  # 그사이 사라졌거나 다른 프로그램이 쥐고 있음
         return False
     return not lock.exists()
+
+
+def fetch(root: Path, seconds: float) -> None:
+    """원격을 받는다. 네트워크가 답하지 않으면 있는 것으로 이어 간다."""
+    try:
+        subprocess.run(["git", "-C", str(root), "fetch", "-q", "origin"], capture_output=True, timeout=seconds)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def too_long(minutes: dict[str, float]) -> str:
+    """시작한 뒤 너무 오래 도는 묶음이 있으면 알릴 글, 아니면 빈 글."""
+    late = [f"{slot} {age:.0f}분째" for slot, age in minutes.items() if age >= LONG_BATCH_MINUTES]
+    return f"묶음 시험이 너무 오래 돎({', '.join(late)}). 에디터가 멈췄는지 볼 것." if late else ""
 
 
 class StallWatch:

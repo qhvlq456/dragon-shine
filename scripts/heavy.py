@@ -26,6 +26,7 @@ TICKET_ENV = "DRAGON_SHINE_HEAVY_TICKET"  # 이미 자리 안에서 부른 명�
 QUEUE, PLAY = "queue", "play"
 HELD_BYTE = 1 << 30  # 윈도우 잠금은 잠근 글자를 남이 못 읽게 하므로 내용이 없는 먼 곳을 잠근다
 POLL_SECONDS = 1.0
+TIMED_OUT = 124
 # 빌드 프로세스와 C# 컴파일 서버를 다른 세션과 같이 쓰면 일이 제한 밖에서 돈다
 CHILD_ENV = {"MSBUILDDISABLENODEREUSE": "1", "UseSharedCompilation": "false"}
 
@@ -137,12 +138,17 @@ class Seat:
     def __init__(self, ticket: str, waited: float, threads: int) -> None:
         self.ticket, self.waited, self.threads = ticket, waited, threads
 
-    def run(self, command: list[str], cwd: Path, out: IO | None = None) -> int:
-        """명령을 제한 안에서 돌리고 종료 코드를 돌려준다. out을 주면 나온 글을 거기에 모은다."""
+    def run(self, command: list[str], cwd: Path, out: IO | None = None, limit: float | None = None) -> int:
+        """명령을 제한 안에서 돌리고 종료 코드를 돌려준다. out을 주면 나온 글을 거기에 모은다. limit초를 넘으면 자식까지 끝낸다."""
         env = {**os.environ, **CHILD_ENV, TICKET_ENV: self.ticket}
         program = [shutil.which(command[0]) or command[0], *command[1:]]
         with started(program, self.threads, cwd=cwd, env=env, stdout=out, stderr=subprocess.STDOUT if out else None) as child:
-            code = child.wait()
+            try:
+                code = child.wait(limit)
+            except subprocess.TimeoutExpired:
+                if out:
+                    out.write(f"\n{limit / 60:.0f}분 안에 끝나지 않아 멈춤\n".encode("utf-8"))
+                return TIMED_OUT
         return code - (1 << 32) if code >= 1 << 31 else code  # sys.exit는 부호 있는 수만 그대로 넘긴다
 
 

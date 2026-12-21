@@ -67,6 +67,10 @@ def say(text: str) -> None:
     print(text, flush=True)  # 뒤이어 도는 명령의 글보다 먼저 나오게
 
 
+PURE_TIMEOUT_SECONDS = 1200  # 유니티 없는 시험 326번 중 가장 긴 것이 8분(2026-12-21)
+FETCH_TIMEOUT_SECONDS = 120
+
+
 def git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8")
 
@@ -475,7 +479,7 @@ def fill_slot(root: Path, slot: str, branch: str | None) -> str | None:
 
 USE_WAIT_SECONDS = 10  # 다른 명령이 자리를 잠깐 보는 동안 기다릴 시간
 
-TEST_TIMEOUT_SECONDS = 3600
+TEST_TIMEOUT_SECONDS = 1800  # 시험 862번 중 가장 긴 것이 22분(2026-12-21)
 
 BLANK_SCENE = ("UnityEditor.SceneManagement.EditorSceneManager.NewScene("
                "UnityEditor.SceneManagement.NewSceneSetup.EmptyScene); return 0;")
@@ -1154,7 +1158,7 @@ def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str, baked: b
         if results:
             results.unlink(missing_ok=True)  # 이번 실행이 쓴 것만 믿는다
         with pool_log.Timer(root, "", who)("유니티 없는 시험"):
-            code = seat.run(shlex.split(command), cwd, out)
+            code = seat.run(shlex.split(command), cwd, out, PURE_TIMEOUT_SECONDS)
         out.seek(0)
         text = out.read().decode("utf-8", errors="replace")
     if code != 0:
@@ -1248,7 +1252,7 @@ def open_batch(root: Path, args: argparse.Namespace, base: str) -> str:
     if why_not_together(root):
         leave_queue(root, BATCH_WHO)  # 줄 앞에 선 채 쉬면 빈 자리를 아무도 못 잡는다
         return ""
-    git(root, "fetch", "-q", "origin")
+    pool_health.fetch(root, FETCH_TIMEOUT_SECONDS)  # 진행자 잠금을 쥔 채 끝없이 기다리지 않게
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer):
         slot = take_pool(root, argparse.Namespace(**{**vars(args), "who": BATCH_WHO, "branch": base, "first": False}))[1]
@@ -1348,6 +1352,11 @@ def cmd_submit(root: Path, args: argparse.Namespace) -> int:
     return 0 if done.status == "통과" else 1
 
 
+def busy_minutes(root: Path) -> dict[str, float]:
+    """묶음이 도는 자리마다 몇 분째인지."""
+    return {slot: age_minutes(read_lock(pool_paths(root, slot)[0])[1]) or 0 for slot in batch.running(root)}
+
+
 def wait_result(root: Path, args: argparse.Namespace, sha: str, base: str, config: dict) -> batch.Outcome | None:
     """결과를 기다린다. 내 것이 아직 안 돌고 빈 자리가 있으면 내가 묶음을 돌린다."""
     deadline = time.monotonic() + args.wait_minutes * 60
@@ -1360,7 +1369,7 @@ def wait_result(root: Path, args: argparse.Namespace, sha: str, base: str, confi
             watch.reset()
         else:
             idle = [] if batch.running(root) else [s for s in settings.pool_slots(root) if not pool_paths(root, s)[0].exists()]
-            stalled = watch.check(idle, time.monotonic())
+            stalled = watch.check(idle, time.monotonic()) or pool_health.too_long(busy_minutes(root))
             if stalled:
                 announce(root, f"⚠⚠ {args.who}: {stalled}")
                 raise pool_health.Stalled(stalled)

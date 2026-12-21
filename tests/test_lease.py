@@ -335,6 +335,24 @@ class LeaseTests(test_crew.WorktreeTests):
         self.assertIn("pool_a", str(stopped.exception))
         self.assertIn("멈춤", " ".join(self.said))
 
+    def test_waiting_ends_when_a_batch_runs_too_long(self) -> None:
+        args = self.two_slots()
+        crew.take_slot(self.repo, "pool_a", crew.BATCH_WHO, None)
+        crew.batch.collect(self.repo, "pool_a")
+        self.later(59)
+        self.assertEqual(crew.pool_health.too_long(crew.busy_minutes(self.repo)), "")
+        self.later(2)
+        with mock.patch.object(crew, "lead_batch", lambda *_: False), self.assertRaises(crew.pool_health.Stalled) as stopped:
+            crew.wait_result(self.repo, args, "없는커밋", "main", {})
+        self.assertIn("너무 오래", str(stopped.exception))
+
+    def test_fetch_that_never_answers_does_not_hold_the_others(self) -> None:
+        def silent(*_, timeout=None, **__):
+            raise subprocess.TimeoutExpired("git", timeout)
+
+        with mock.patch.object(crew.pool_health.subprocess, "run", silent):
+            crew.pool_health.fetch(self.repo, 1)
+
     def test_waiting_goes_on_while_every_slot_is_used(self) -> None:
         args = self.two_slots()
         args.wait_minutes = 30
