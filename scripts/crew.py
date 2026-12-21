@@ -46,6 +46,7 @@ import dialog_guard  # noqa: E402
 import heavy  # noqa: E402
 import lease  # noqa: E402
 import memory  # noqa: E402
+import pool_health  # noqa: E402
 import pool_log  # noqa: E402
 import precheck  # noqa: E402
 import quick  # noqa: E402
@@ -456,6 +457,8 @@ def fill_slot(root: Path, slot: str, branch: str | None) -> str | None:
         home = git(tree, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         lock.with_suffix(".home").write_text(home, encoding="utf-8")
     else:
+        if pool_health.clear_left_index_lock(tree):
+            say(f"[풀] {slot}: 끊긴 git이 남긴 index.lock을 치움")
         git(tree, "reset", "-q", "--hard")
         git(tree, "clean", "-qfd", "-e", "Library", "-e", "Temp", "-e", "Logs", "-e", "UserSettings")
     blocked = blank_editor_scene(tree)
@@ -1332,7 +1335,11 @@ def cmd_submit(root: Path, args: argparse.Namespace) -> int:
         base = f"origin/{settings.integrate(root, config['integrate'])}"
         # 묶음은 통합 분기 위에서 돈다: 시험 직전 코드(beforeTests)·생성물 규칙은 올린 분기가 아니라 통합 분기의 설정을 쓴다.
         # (올린 분기가 옛 설정이면 beforeTests가 안 돌아 낡은 UiTheme 자산으로 시험이 깨졌다 2026-12-19)
-        done = wait_result(root, args, sha, base, read_config(cwd, base) or config)
+        try:
+            done = wait_result(root, args, sha, base, read_config(cwd, base) or config)
+        except pool_health.Stalled as stalled:
+            say(f"[멈춤] {stalled} 올려 둔 것은 그대로이니 메인에 바로 알리고, 풀리면 같은 명령을 다시 부를 것")
+            return 3
     if done is None:
         say(f"[대기] {args.wait_minutes:.0f}분 안에 끝나지 않음. 올려 둔 것은 그대로이니 같은 명령을 다시 부를 것")
         return 2
@@ -1344,11 +1351,19 @@ def cmd_submit(root: Path, args: argparse.Namespace) -> int:
 def wait_result(root: Path, args: argparse.Namespace, sha: str, base: str, config: dict) -> batch.Outcome | None:
     """결과를 기다린다. 내 것이 아직 안 돌고 빈 자리가 있으면 내가 묶음을 돌린다."""
     deadline = time.monotonic() + args.wait_minutes * 60
+    watch = pool_health.StallWatch()
     while time.monotonic() < deadline:
         done = batch.take_result(root, args.who, sha)
         if done:
             return done
-        if not lead_batch(root, args, base, config):
+        if lead_batch(root, args, base, config):
+            watch.reset()
+        else:
+            idle = [] if batch.running(root) else [s for s in settings.pool_slots(root) if not pool_paths(root, s)[0].exists()]
+            stalled = watch.check(idle, time.monotonic())
+            if stalled:
+                announce(root, f"⚠⚠ {args.who}: {stalled}")
+                raise pool_health.Stalled(stalled)
             warn_long_holds(root)
             time.sleep(args.poll_seconds)
     return None
@@ -1565,15 +1580,18 @@ def take_pool(root: Path, args: argparse.Namespace) -> tuple[int, str]:
         say(f"[대기] 앞에 {waiting[0]}가 있습니다. {args.who}는 {place}번째. 코드·문서를 쓰다가 몇 분 뒤 다시 take")
         return 1, ""
     # 빈 자리부터. 하나도 없을 때만 임대가 끝난 자리를 거둬 잡는다.
+    # 한 자리에서 분기를 못 꺼내도 다음 자리를 써 본다(깨진 자리 하나가 모두를 세우지 않게, 2026-12-21).
+    broken: dict[str, str] = {}
     for slot, idle in itertools.chain(((s, False) for s in slots), ((s, True) for s in slots)):
-        if idle and not reclaim(root, slot, args.who):
+        if slot in broken or (idle and not reclaim(root, slot, args.who)):
             continue
         reason = take_slot(root, slot, args.who, args.branch)
         if reason == "":
             continue
         if reason:
-            say(f"[실패] {reason}")
-            return 1, ""
+            say(f"[실패] {slot}: {reason}")
+            broken[slot] = reason
+            continue
         leave_queue(root, args.who)
         _, tree = pool_paths(root, slot)
         tell_reclaimed(root, args.who)
@@ -1585,6 +1603,8 @@ def take_pool(root: Path, args: argparse.Namespace) -> tuple[int, str]:
         say(f"테스트는 열린 에디터에 보낸다(unity test 일괄 실행은 열린 에디터와 충돌): {tree} (끝나면 crew.py pool free --who {args.who})")
         announce(root, f"풀 {slot}: {args.who} 사용 시작" + (f"({args.branch})" if args.branch else ""))
         return 0, slot
+    if broken:
+        return 1, ""
     reason = why_waiting(root, slots, args.who)
     if main_only:
         say(f"[대기] {reason}. 메인 자리는 줄이 없으니 pool wait로 기다릴 것")

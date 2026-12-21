@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import argparse
 import json
+import os
 import subprocess
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -295,6 +298,51 @@ class LeaseTests(test_crew.WorktreeTests):
         crew.leave_queue(self.repo, "b")
         crew.batch.put(self.repo, crew.batch.Submission("c", "main", "0" * 40))
         self.assertIn("[자리가 놀고 있음] pool_a(비어 있음) ← 기다림: c", self.pool("show")[1])
+
+    # ---------- 못 꺼내는 자리와 멈춘 묶음 ----------
+    def left_index_lock(self, minutes: float) -> Path:
+        lock = Path(git(self.tree, "rev-parse", "--absolute-git-dir")) / "index.lock"
+        lock.write_bytes(b"")
+        old = time.time() - minutes * 60
+        os.utime(lock, (old, old))
+        return lock
+
+    def two_slots(self) -> argparse.Namespace:
+        self.setting(batch={"integrate": "main"}, editors={"pool": 2, "minFreeMemoryGb": 0})
+        git(self.repo, "worktree", "add", "-q", "--detach", str(self.tree.with_name("pool_b")), "main")
+        git(self.repo, "remote", "add", "origin", str(self.repo))
+        crew.batch.put(self.repo, crew.batch.Submission("b", "main", git(self.repo, "rev-parse", "main")))
+        return crew.build_parser().parse_args(["pool", "submit", "--root", str(self.repo), "--who", "b", "--poll-seconds", "0", "--wait-minutes", "240"])
+
+    def test_index_lock_left_by_a_killed_git_is_cleared(self) -> None:
+        # 끊긴 git이 남긴 index.lock 하나로 네 세션의 시험이 31분 멈췄다(2026-12-21)
+        args, lock = self.two_slots(), self.left_index_lock(30)
+        self.assertEqual(crew.open_batch(self.repo, args, "main"), "pool_a")
+        self.assertFalse(lock.exists())
+
+    def test_fresh_index_lock_is_kept_and_the_next_slot_is_used(self) -> None:
+        args, lock = self.two_slots(), self.left_index_lock(0)
+        self.assertEqual(crew.open_batch(self.repo, args, "main"), "pool_b")
+        self.assertTrue(lock.exists(), "방금 생긴 잠금은 도는 git의 것일 수 있다")
+        self.assertEqual(self.holder(), "", "못 꺼낸 자리는 놓는다")
+
+    def test_waiting_ends_with_a_reason_when_nothing_starts(self) -> None:
+        args = self.two_slots()
+        clock = iter(range(0, 100000, 60))
+        with mock.patch.object(crew, "lead_batch", lambda *_: False), mock.patch.object(crew.time, "monotonic", lambda: next(clock)):
+            with self.assertRaises(crew.pool_health.Stalled) as stopped:
+                crew.wait_result(self.repo, args, "없는커밋", "main", {})
+        self.assertIn("pool_a", str(stopped.exception))
+        self.assertIn("멈춤", " ".join(self.said))
+
+    def test_waiting_goes_on_while_every_slot_is_used(self) -> None:
+        args = self.two_slots()
+        args.wait_minutes = 30
+        self.pool("take", "x")
+        self.pool("take", "y")
+        clock = iter(range(0, 100000, 60))
+        with mock.patch.object(crew, "lead_batch", lambda *_: False), mock.patch.object(crew.time, "monotonic", lambda: next(clock)):
+            self.assertIsNone(crew.wait_result(self.repo, args, "없는커밋", "main", {}))
 
 
 class EditorBusyTests(unittest.TestCase):
