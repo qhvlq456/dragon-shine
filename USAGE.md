@@ -107,7 +107,4 @@
 | 스킬이 목록에 안 보임 | 링크(junction)가 없음 | `python tools/install.py` |
 
 ## 8. 스킬을 고칠 때
-- 이 저장소에서만 고치고 커밋한다. 프로젝트 쪽은 링크라 손대지 않는다.
-- 고친 뒤 `python -m unittest discover -s tests`가 통과해야 한다.
-- 형식을 바꾸면 `scripts/shine.py`와 `pane/hooks/register.tsx`를 함께 고친다.
-- 새 스킬 판정은 `references/skill-decisions.md`에 한 줄 남긴다.
+- 절차는 `references/flows.md` "스킬 자체를 고칠 때" 한 곳에 있다. 새 스킬 판정은 `references/skill-decisions.md`에 한 줄 남긴다.
