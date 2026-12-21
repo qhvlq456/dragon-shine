@@ -19,7 +19,6 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -28,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import batch  # noqa: E402
 import settings  # noqa: E402
 import shine_files  # noqa: E402
+from gitcmd import git  # noqa: E402
 
 BIG_FOLDER_FILES = 1000
 SEPARATORS = re.compile(r"\s*(?:&&|\|\||;|\||\n)\s*")
@@ -80,10 +80,6 @@ def inside(path: Path, folder: Path) -> bool:
         return os.path.commonpath([os.path.normcase(path), os.path.normcase(folder)]) == os.path.normcase(folder)
     except ValueError:
         return False
-
-
-def git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 
 class Guard:

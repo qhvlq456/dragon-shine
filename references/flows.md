@@ -65,6 +65,6 @@ SKILL.md의 "흐름" 표가 가리키는 절차 원문. 해당 흐름일 때만 
 
 ### 구성 세부
 - `pane/`: Claude Code 패널 모드. 탭(M1~Mn·나중에 할 일)을 눌러 전환. 진행 중 마일스톤은 개발 현황판(대·중·소 분류), 나머지는 문서의 Phase를 보인다. Phase 제목을 누르면 펼치고 접기(진행 중 Phase만 기본 펼침, 완료된 Phase도 눌러서 무엇을 했는지 봄), 마일스톤 문서의 "결정 기록"과 최근 변화의 지난 기록(최대 200개, 처음 5개만 보임)도 눌러서 펼침.
-- `scripts/crew.py`: 이름 검사(`name-check`), 에디터 풀(`pool`)과 무거운 시험 차례(`heavy`), 워크트리 표(`tidy`), 세션을 닫기 전 점검과 워크트리 이름 바꾸기(`worktree check/rename`). 지휘 문서 6장.
+- `scripts/crew.py`: 이름 검사(`name-check`), 에디터 풀(`pool`)과 무거운 시험 차례(`heavy`), 워크트리 표(`tidy`), 세션을 닫기 전 점검과 워크트리 이름 바꾸기(`worktree check/rename`). 지휘 문서 6장. 이 파일은 명령줄 입구이고 일은 옆 파일이 한다: `worktree.py`·`tidy.py`, 풀 명령 `pool_take.py`·`pool_test.py`·`pool_submit.py`·`pool_show.py`(자리 하나 `pool_slots.py`, 임대 `lease.py`, 잠금·줄 파일 `lock_file.py`·`pool_files.py`), 묶음 `batch.py`, 에디터 부르기 `unity_editor.py`, 유니티 없는 시험 `pure_test.py`·`heavy.py`. 함께 쓰는 git 부르기는 `gitcmd.py`, 화면·패널 알림은 `tell.py`.
 - `guard/`: 언어 지킴이 훅(사용자 언어 강제): 요청마다 규칙 주입, 도구 호출마다 영어 문장 경고, 턴 끝에 차단. 설치 `python guard/install.py`.
 - `references/templates/`: `init`이 쓰는 로드맵·M1 뼈대.

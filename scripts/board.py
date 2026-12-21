@@ -12,12 +12,12 @@ import contextlib
 import datetime as dt
 import json
 import re
-import subprocess
 from pathlib import Path
 from typing import Iterator
 
 import batch
 import board_html
+from gitcmd import git
 from shine_files import locked, shared_root, write_json
 
 STEPS = ("할 일", "만드는 중", "시험 통과", "합쳐짐", "끝남")
@@ -45,10 +45,6 @@ class BoardError(Exception):
 
 def now() -> str:
     return dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-
-def git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 
 # ---------- 프로젝트 문서 읽기 ----------

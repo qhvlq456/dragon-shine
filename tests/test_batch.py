@@ -20,14 +20,16 @@ sys.path.insert(0, str(SKILL / "scripts"))
 os.environ["DIALOG_GUARD_OFF"] = "1"
 
 import batch  # noqa: E402
+import gitcmd  # noqa: E402
 import heavy  # noqa: E402
 import pool_log  # noqa: E402
+import shine_files  # noqa: E402
 
 os.environ["DRAGON_SHINE_HEAVY_DIR"] = tempfile.mkdtemp()  # 진짜 무거운 시험 줄과 섞이지 않게
 
 
 def git(cwd: Path, *args: str) -> str:
-    return batch.must(cwd, *args)
+    return gitcmd.must(cwd, *args)
 
 
 class FakeEditor:
@@ -298,18 +300,18 @@ class InboxTests(unittest.TestCase):
 
     def test_hold_is_exclusive_and_ends_with_the_process(self) -> None:
         path = batch.run_lock(self.root, "pool_a")
-        code = ("import sys, pathlib; sys.path.insert(0, sys.argv[1]); import batch\n"
-                "with batch.hold(pathlib.Path(sys.argv[2])) as mine: print(mine, flush=True); sys.stdin.read()")
+        code = ("import sys, pathlib; sys.path.insert(0, sys.argv[1]); import shine_files\n"
+                "with shine_files.hold(pathlib.Path(sys.argv[2])) as mine: print(mine, flush=True); sys.stdin.read()")
         other = subprocess.Popen([sys.executable, "-c", code, str(SKILL / "scripts"), str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         try:
             self.assertEqual(other.stdout.readline().strip(), "True")
             self.assertTrue(batch.alive(self.root, "pool_a"))
-            with batch.hold(path) as mine:
+            with shine_files.hold(path) as mine:
                 self.assertFalse(mine)
         finally:
             other.kill()
             other.communicate()
-        with batch.hold(path, wait=10) as mine:
+        with shine_files.hold(path, wait=10) as mine:
             self.assertTrue(mine, "죽은 프로그램의 잠금은 저절로 풀림")
 
 

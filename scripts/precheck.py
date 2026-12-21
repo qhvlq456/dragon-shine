@@ -4,15 +4,12 @@ from __future__ import annotations
 
 import fnmatch
 import re
-import subprocess
 from pathlib import Path
+
+from gitcmd import git
 
 BAKE_PATHS = ("Assets/Scripts/**/Builders/**", "*SceneBuilder*.cs", "*.prefab", "*.unity")
 SERIALIZED = re.compile(r"^[+-]\s*(\[SerializeField\]|\[field:\s*SerializeField\]|public\s+\w)")
-
-
-def git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8").stdout
 
 
 def matches(path: str, patterns: tuple[str, ...]) -> bool:
@@ -20,7 +17,7 @@ def matches(path: str, patterns: tuple[str, ...]) -> bool:
 
 
 def names(cwd: Path, a: str, b: str) -> set[str]:
-    return {line for line in git(cwd, "diff", "--name-only", f"{a}...{b}").splitlines() if line}
+    return {line for line in git(cwd, "diff", "--name-only", f"{a}...{b}").stdout.splitlines() if line}
 
 
 def bake_reason(cwd: Path, base: str, sha: str, bake: bool) -> str | None:
@@ -32,7 +29,7 @@ def bake_reason(cwd: Path, base: str, sha: str, bake: bool) -> str | None:
     if hit:
         return f"씬·프리팹 관련 파일이 바뀜({hit[0]} 등 {len(hit)}개)인데 --bake가 없음. 다시 올릴 때 --bake를 붙일 것"
     for f in sorted(files):
-        if f.endswith(".cs") and f.startswith("Assets/") and any(SERIALIZED.match(l) for l in git(cwd, "diff", "-U0", f"{base}...{sha}", "--", f).splitlines()):
+        if f.endswith(".cs") and f.startswith("Assets/") and any(SERIALIZED.match(l) for l in git(cwd, "diff", "-U0", f"{base}...{sha}", "--", f).stdout.splitlines()):
             return f"직렬화 필드가 바뀜({f})인데 --bake가 없음. 다시 올릴 때 --bake를 붙일 것"
     return None
 

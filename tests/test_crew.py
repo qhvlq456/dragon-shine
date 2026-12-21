@@ -19,7 +19,19 @@ from unittest import mock
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "scripts"))
 
+import batch  # noqa: E402
 import crew  # noqa: E402
+import gitcmd  # noqa: E402
+import lock_file  # noqa: E402
+import memory  # noqa: E402
+import pool_files  # noqa: E402
+import pool_take  # noqa: E402
+import pool_test  # noqa: E402
+import precheck  # noqa: E402
+import settings  # noqa: E402
+import tell  # noqa: E402
+import tidy  # noqa: E402
+import unity_editor  # noqa: E402
 
 os.environ["DRAGON_SHINE_HEAVY_DIR"] = tempfile.mkdtemp()  # 진짜 무거운 시험 줄과 섞이지 않게
 os.environ["DIALOG_GUARD_OFF"] = "1"  # 테스트가 창 지킴이를 띄우지 않게
@@ -33,7 +45,7 @@ def run(*args: str) -> tuple[int, str]:
 
 
 def git(cwd: Path, *args: str) -> str:
-    return crew.batch.must(cwd, *args)
+    return gitcmd.must(cwd, *args)
 
 
 class ImportTests(unittest.TestCase):
@@ -160,40 +172,40 @@ class PoolWaitTests(unittest.TestCase):
                                   first=False, test_args=None, wait_minutes=0, poll_seconds=0)
 
     def test_wait_returns_when_take_succeeds_and_times_out_quietly(self) -> None:
-        real = crew.cmd_pool
+        real = pool_take.take_pool
         try:
-            crew.cmd_pool = lambda a: (print("[풀] t가 pool_a를 잡음"), 0)[1] if a.action == "take" else real(a)
-            self.assertEqual(crew.wait_for_slot(self.args()), 0)
-            crew.cmd_pool = lambda a: (print("[대기] 빈 자리 없음"), 1)[1]
+            pool_take.take_pool = lambda *_: (print("[풀] t가 pool_a를 잡음"), (0, "pool_a"))[1]
+            self.assertEqual(pool_take.wait_for_slot(self.args()), 0)
+            pool_take.take_pool = lambda *_: (print("[대기] 빈 자리 없음"), (1, ""))[1]
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                self.assertEqual(crew.wait_for_slot(self.args()), 2)
+                self.assertEqual(pool_take.wait_for_slot(self.args()), 2)
             self.assertNotIn("빈 자리 없음", out.getvalue())
-            crew.cmd_pool = lambda a: (print("[실패] 꺼내지 못함"), 1)[1]
-            self.assertEqual(crew.wait_for_slot(self.args()), 1)
+            pool_take.take_pool = lambda *_: (print("[실패] 꺼내지 못함"), (1, ""))[1]
+            self.assertEqual(pool_take.wait_for_slot(self.args()), 1)
         finally:
-            crew.cmd_pool = real
+            pool_take.take_pool = real
 
 
 class PoolTestHelpersTests(unittest.TestCase):
     """pool test: PlayMode는 비동기로 보내 결과를 받아 오고, 패키지가 바뀌었을 때만 다시 읽는다(2026-12-14)."""
 
     def test_playmode_args_get_async(self) -> None:
-        self.assertEqual(crew.playmode_args("--mode playmode --filter X"), (["--mode", "playmode", "--filter", "X", "--async-tests", "true"], True))
-        self.assertEqual(crew.playmode_args("--mode play"), (["--mode", "playmode", "--async-tests", "true"], True))
-        self.assertEqual(crew.playmode_args("--mode all --async-tests true")[1], True)
-        self.assertEqual(crew.playmode_args("--mode editor --filter X"), (["--mode", "editor", "--filter", "X"], False))
-        self.assertEqual(crew.playmode_args(""), ([], False))
+        self.assertEqual(pool_test.playmode_args("--mode playmode --filter X"), (["--mode", "playmode", "--filter", "X", "--async-tests", "true"], True))
+        self.assertEqual(pool_test.playmode_args("--mode play"), (["--mode", "playmode", "--async-tests", "true"], True))
+        self.assertEqual(pool_test.playmode_args("--mode all --async-tests true")[1], True)
+        self.assertEqual(pool_test.playmode_args("--mode editor --filter X"), (["--mode", "editor", "--filter", "X"], False))
+        self.assertEqual(pool_test.playmode_args(""), ([], False))
 
     def test_comma_filter_becomes_one_run_each(self) -> None:
-        self.assertEqual(crew.split_filters(["--mode", "editor", "--filter", "A, B"]), [["--mode", "editor", "--filter", "A"], ["--mode", "editor", "--filter", "B"]])
-        self.assertEqual(crew.split_filters(["--mode", "editor"]), [["--mode", "editor"]])
+        self.assertEqual(pool_test.split_filters(["--mode", "editor", "--filter", "A, B"]), [["--mode", "editor", "--filter", "A"], ["--mode", "editor", "--filter", "B"]])
+        self.assertEqual(pool_test.split_filters(["--mode", "editor"]), [["--mode", "editor"]])
 
     def test_test_status_parse(self) -> None:
-        self.assertIsNone(crew.parse_test_status("status: running\n"))
+        self.assertIsNone(unity_editor.parse_test_status("status: running\n"))
         done = 'status: completed\nsummary: {"total":3,"passed":2,"failed":1,"skipped":0,"inconclusive":0}\nresults: []\n'
-        self.assertEqual(crew.parse_test_status(done), {"total": 3, "passed": 2, "failed": 1, "skipped": 0, "inconclusive": 0})
-        self.assertIsNone(crew.parse_test_status('status: running\nsummary: {"total":1,"passed":0,"failed":0}\n'))
+        self.assertEqual(unity_editor.parse_test_status(done), {"total": 3, "passed": 2, "failed": 1, "skipped": 0, "inconclusive": 0})
+        self.assertIsNone(unity_editor.parse_test_status('status: running\nsummary: {"total":1,"passed":0,"failed":0}\n'))
 
     def test_package_stamp_changes_only_with_packages(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -202,19 +214,19 @@ class PoolTestHelpersTests(unittest.TestCase):
             (tree / "Packages" / "manifest.json").write_text("{}", encoding="utf-8")
             (tree / "Packages" / "com.a" / "package.json").write_text('{"name":"com.a"}', encoding="utf-8")
             stamp = tree / "slot.packages"
-            self.assertTrue(crew.packages_changed(tree, stamp), "처음엔 다시 읽는다")
-            self.assertFalse(crew.packages_changed(tree, stamp))
+            self.assertTrue(unity_editor.packages_changed(tree, stamp), "처음엔 다시 읽는다")
+            self.assertFalse(unity_editor.packages_changed(tree, stamp))
             (tree / "Assets").mkdir()
             (tree / "Assets" / "x.cs").write_text("x", encoding="utf-8")
-            self.assertFalse(crew.packages_changed(tree, stamp), "코드만 바뀌면 그대로")
+            self.assertFalse(unity_editor.packages_changed(tree, stamp), "코드만 바뀌면 그대로")
             (tree / "Packages" / "com.b").mkdir()
             (tree / "Packages" / "com.b" / "package.json").write_text('{"name":"com.b"}', encoding="utf-8")
-            self.assertTrue(crew.packages_changed(tree, stamp), "새 임베디드 패키지")
-            self.assertFalse(crew.packages_changed(tree, stamp))
+            self.assertTrue(unity_editor.packages_changed(tree, stamp), "새 임베디드 패키지")
+            self.assertFalse(unity_editor.packages_changed(tree, stamp))
 
     def test_refresh_code_resolves_only_when_asked(self) -> None:
-        self.assertNotIn("Resolve", crew.refresh_code(False))
-        self.assertIn("UnityEditor.PackageManager.Client.Resolve()", crew.refresh_code(True))
+        self.assertNotIn("Resolve", unity_editor.refresh_code(False))
+        self.assertIn("UnityEditor.PackageManager.Client.Resolve()", unity_editor.refresh_code(True))
 
 
 if __name__ == "__main__":
@@ -223,11 +235,11 @@ if __name__ == "__main__":
 
 class TidyTests(WorktreeTests):
     def test_classify_keeps_sessions_with_work(self) -> None:
-        self.assertIn("커밋 안 한", crew.classify(1, 0, False))
-        self.assertIn("병합 대기", crew.classify(0, 2, False))
-        self.assertIn("비교 불가", crew.classify(0, None, False))
-        self.assertIn("보관 가능", crew.classify(0, 0, False))
-        self.assertIn("에디터 닫고", crew.classify(0, 0, True))
+        self.assertIn("커밋 안 한", tidy.classify(1, 0, False))
+        self.assertIn("병합 대기", tidy.classify(0, 2, False))
+        self.assertIn("비교 불가", tidy.classify(0, None, False))
+        self.assertIn("보관 가능", tidy.classify(0, 0, False))
+        self.assertIn("에디터 닫고", tidy.classify(0, 0, True))
 
     def test_tidy_names_unclear_merged_and_repeated_branches(self) -> None:
         git(self.repo, "branch", "claude/old-merged", "main")
@@ -339,11 +351,11 @@ class PoolTests(WorktreeTests):
         root = self.make_slots()
         run("pool", "take", "--root", root, "--who", "a")
         lock = self.repo / ".git" / "editor-pool" / "pool_a.lock"
-        lock.write_text(lock.read_text(encoding="utf-8").replace(str(crew.read_lock(lock)[1].year), "2020", 1), encoding="utf-8")
+        lock.write_text(lock.read_text(encoding="utf-8").replace(str(lock_file.read(lock)[1].year), "2020", 1), encoding="utf-8")
         said: list[str] = []
-        with mock.patch.object(crew, "announce", lambda _, text: said.append(text)):
-            crew.warn_long_holds(self.repo)
-            crew.warn_long_holds(self.repo)
+        with mock.patch.object(tell, "announce", lambda _, text: said.append(text)):
+            pool_take.warn_long_holds(self.repo)
+            pool_take.warn_long_holds(self.repo)
         self.assertEqual(len(said), 1, said)
 
     def test_submit_runs_one_batch_and_frees_the_slot(self) -> None:
@@ -356,26 +368,26 @@ class PoolTests(WorktreeTests):
 
         class Editor:
             def __init__(self, unity, where, slot):
-                self.tree = crew.pool_paths(where, slot)[1]
-                self.timer = crew.no_timer
+                self.tree = pool_files.pool_paths(where, slot)[1]
+                self.timer = unity_editor.no_timer
 
             def prepare(self):
                 return None
 
             def run_tests(self, groups):
                 runs.append(groups)
-                return [crew.batch.TestRow("T.One", "Passed", 0.1)]
+                return [batch.TestRow("T.One", "Passed", 0.1)]
 
         here = os.getcwd()
         os.chdir(self.repo)
         try:
-            with mock.patch.object(crew, "UnityEditor", Editor), mock.patch.object(crew, "run_shine", lambda _, *args: called.append(args) or ""):
+            with mock.patch.object(unity_editor, "UnityEditor", Editor), mock.patch.object(tell, "run_shine", lambda _, *args: called.append(args) or ""):
                 run("pool", "submit", "--root", root, "--who", "b", "--branch", "main", "--no-wait")
                 code, out = run("pool", "submit", "--root", root, "--who", "a", "--branch", "main", "--wait-minutes", "1", "--poll-seconds", "0")
                 self.assertEqual(code, 0, out)
                 self.assertEqual(runs, [None], "두 세션을 전체 시험 한 번으로")
                 self.assertEqual(called[-1], ("board", "sync"), "시험이 끝나면 현황판을 맞춘다")
-                self.assertEqual(len(crew.batch.passed_commits(self.repo)), 1)
+                self.assertEqual(len(batch.passed_commits(self.repo)), 1)
                 code, out = run("pool", "submit", "--root", root, "--who", "b", "--branch", "main")
                 self.assertEqual(code, 0, out)
         finally:
@@ -392,16 +404,16 @@ class PoolTests(WorktreeTests):
 
         class Editor:
             def __init__(self, unity, where, slot):
-                self.slot, self.tree, self.timer = slot, crew.pool_paths(where, slot)[1], crew.no_timer
+                self.slot, self.tree, self.timer = slot, pool_files.pool_paths(where, slot)[1], unity_editor.no_timer
 
             def prepare(self):
                 return None
 
             def run_tests(self, groups):
                 runs.append(self.slot)
-                for who in [path.stem for path in crew.batch.batch_dir(Path(root), "running", self.slot).glob("*.json")]:
+                for who in [path.stem for path in batch.batch_dir(Path(root), "running", self.slot).glob("*.json")]:
                     during.pop(who, lambda: None)()
-                return [crew.batch.TestRow("T.One", "Passed", 0.1)]
+                return [batch.TestRow("T.One", "Passed", 0.1)]
 
         def submit(who: str, minutes: str = "1") -> tuple[int, str]:
             name = f"claude/{who}"
@@ -417,8 +429,8 @@ class PoolTests(WorktreeTests):
         here = os.getcwd()
         os.chdir(self.repo)
         try:
-            with mock.patch.object(crew, "UnityEditor", Editor), mock.patch.object(crew, "run_shine", lambda *_: ""), \
-                    mock.patch.object(crew.memory, "free_gb", lambda: free_gb):
+            with mock.patch.object(unity_editor, "UnityEditor", Editor), mock.patch.object(tell, "run_shine", lambda *_: ""), \
+                    mock.patch.object(memory, "free_gb", lambda: free_gb):
                 yield argparse.Namespace(root=root, submit=submit, during=during, runs=runs, show=lambda: run("pool", "show", "--root", root)[1])
         finally:
             os.chdir(here)
@@ -475,13 +487,13 @@ class PoolTests(WorktreeTests):
     def test_batch_that_died_is_run_again_and_its_slot_is_returned(self) -> None:
         with self.batches(minFreeMemoryGb=4) as pool:
             sha = git(self.repo, "rev-parse", "main")
-            crew.batch.put(self.repo, crew.batch.Submission("dead", "main", sha))
-            crew.batch.collect(self.repo, "pool_a")
-            lock = crew.pool_paths(self.repo, "pool_a")[0]
-            lock.write_text(f"{crew.BATCH_WHO} {datetime.now().isoformat(timespec='seconds')}", encoding="utf-8")
+            batch.put(self.repo, batch.Submission("dead", "main", sha))
+            batch.collect(self.repo, "pool_a")
+            lock = pool_files.pool_paths(self.repo, "pool_a")[0]
+            lock.write_text(f"{pool_files.BATCH_WHO} {datetime.now().isoformat(timespec='seconds')}", encoding="utf-8")
             self.assertEqual(pool.submit("a")[0], 0)
             self.assertEqual(pool.runs, ["pool_a"], "죽은 묶음의 자리를 돌려받아 같이 돌린다")
-            self.assertEqual(crew.batch.take_result(self.repo, "dead", sha).status, "통과")
+            self.assertEqual(batch.take_result(self.repo, "dead", sha).status, "통과")
 
     def test_pool_size_comes_from_settings_and_setup_is_repeatable(self) -> None:
         root = str(self.repo)
@@ -522,7 +534,7 @@ class PoolTests(WorktreeTests):
         self.assertEqual(code, 2, out)
         self.assertIn("pool_c 아직 안 만듦", out)
         self.assertFalse(missing.exists())
-        self.assertFalse(crew.pool_paths(self.repo, "pool_c")[0].exists(), "잠금도 남기지 않는다")
+        self.assertFalse(pool_files.pool_paths(self.repo, "pool_c")[0].exists(), "잠금도 남기지 않는다")
         self.assertEqual([c for c in asked if "open" in c or c[1:3] == ["worktree", "add"]], [], "폴더를 만들거나 에디터를 켜지 않는다")
 
     def test_shrinking_keeps_the_holder_but_gives_the_slot_to_no_one_new(self) -> None:
@@ -561,10 +573,10 @@ class PoolTests(WorktreeTests):
         git(self.repo, "commit", "-qm", "설정이 없는 옛 분기")
         (self.repo / ".shine").mkdir()
         (self.repo / ".shine" / "board.json").write_text('{"integrate": "모으기"}', encoding="utf-8")
-        self.assertEqual(crew.settings.pool_slots(self.repo), ["pool_a", "pool_b"])
+        self.assertEqual(settings.pool_slots(self.repo), ["pool_a", "pool_b"])
         git(self.repo, "update-ref", "refs/remotes/origin/모으기", "main")
-        with self.assertRaises(crew.settings.SettingError) as caught:
-            crew.settings.pool_slots(self.repo)
+        with self.assertRaises(settings.SettingError) as caught:
+            settings.pool_slots(self.repo)
         self.assertIn("origin/모으기 분기", str(caught.exception), "올라간 통합 분기가 내 컴퓨터의 것보다 먼저다")
 
     def test_main_is_last_slot_and_returns_to_its_branch(self) -> None:
@@ -599,12 +611,12 @@ class PoolTests(WorktreeTests):
         wait = ("pool", "wait", *jenkins, "--wait-minutes", "0", "--poll-seconds", "0")
 
         def blocked(reason: str) -> None:
-            crew.join_queue(self.repo, "jenkins")  # 예전 도구가 남긴 줄
+            pool_files.join_queue(self.repo, "jenkins")  # 예전 도구가 남긴 줄
             for out in (run("pool", "take", *jenkins)[1], run(*wait)[1], run("pool", "take", *jenkins, "--first")[1]):
                 self.assertIn(reason, out)
                 self.assertNotIn("번째", out)
                 self.assertNotIn("줄에는 남아", out)
-            self.assertEqual(crew.read_queue(self.repo), [])
+            self.assertEqual(pool_files.read_queue(self.repo), [])
             self.assertEqual(run("pool", "take", "--root", root, "--who", "ui", "--slots", "pool_a")[0], 0, "빈 풀 자리는 바로 잡힌다")
             run("pool", "free", "--root", root, "--who", "ui")
 
@@ -692,28 +704,28 @@ class PrecheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.repo(tmp)
             sha = self.commit(root, "Assets/GameSceneBuilder.cs", "class B {}\n")
-            self.assertIn("--bake", crew.precheck.bake_reason(root, "base", sha, False))
-            self.assertIsNone(crew.precheck.bake_reason(root, "base", sha, True))
+            self.assertIn("--bake", precheck.bake_reason(root, "base", sha, False))
+            self.assertIsNone(precheck.bake_reason(root, "base", sha, True))
         with tempfile.TemporaryDirectory() as tmp:
             root = self.repo(tmp)
             sha = self.commit(root, "Assets/A.cs", "class A {\n    [SerializeField] int x;\n}\n")
-            self.assertIn("직렬화", crew.precheck.bake_reason(root, "base", sha, False))
+            self.assertIn("직렬화", precheck.bake_reason(root, "base", sha, False))
 
     def test_plain_code_needs_no_bake(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = self.repo(tmp)
             sha = self.commit(root, "Assets/A.cs", "class A { int x; }\n")
-            self.assertIsNone(crew.precheck.bake_reason(root, "base", sha, False))
+            self.assertIsNone(precheck.bake_reason(root, "base", sha, False))
 
     def test_xlsx_changed_on_both_sides_is_blocked(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = self.repo(tmp)
             mine = self.commit(root, "Assets/t.xlsx", "1")
-            self.assertIsNone(crew.precheck.xlsx_reason(root, "base", mine))
+            self.assertIsNone(precheck.xlsx_reason(root, "base", mine))
             git(root, "checkout", "-q", "base")
             self.commit(root, "Assets/t.xlsx", "2")
-            self.assertIn("겹쳐", crew.precheck.xlsx_reason(root, "base", mine))
+            self.assertIn("겹쳐", precheck.xlsx_reason(root, "base", mine))
 
     def test_busy_warning(self) -> None:
-        self.assertIn("heavy", crew.precheck.busy_warning(["a"], [{"who": "a", "running": True}]))
-        self.assertIsNone(crew.precheck.busy_warning(["a"], [{"who": "b", "running": True}]))
+        self.assertIn("heavy", precheck.busy_warning(["a"], [{"who": "a", "running": True}]))
+        self.assertIsNone(precheck.busy_warning(["a"], [{"who": "b", "running": True}]))

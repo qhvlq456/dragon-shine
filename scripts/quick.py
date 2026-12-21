@@ -12,8 +12,9 @@ import xml.etree.ElementTree as xml
 from collections import defaultdict
 from pathlib import Path
 
-import batch
+import pool_files
 import shine_files
+from gitcmd import content_key, must
 
 TRX = "{http://microsoft.com/schemas/VisualStudio/TeamTest/2010}"
 KEEP_LISTS = 20
@@ -34,11 +35,11 @@ def read(results: Path) -> dict[str, int] | None:
 
 
 def key(tree: Path, commit: str, config: dict) -> str:
-    return batch.content_key(tree, commit, config.get("quickPaths", []))
+    return content_key(tree, commit, config.get("quickPaths", []))
 
 
 def list_path(root: Path, content: str) -> Path:
-    return batch.batch_dir(root, "quick", f"{content}.json")
+    return pool_files.folder(root, "batch", "quick", f"{content}.json")
 
 
 def keep(root: Path, content: str, methods: dict[str, int]) -> None:
@@ -64,7 +65,7 @@ def covered(root: Path, tree: Path, commit: str, config: dict) -> dict[str, int]
 def changed(tree: Path, commit: str, config: dict) -> list[str]:
     """commit 뒤로 바뀌거나 생긴 파일(커밋했든 안 했든). 에디터가 만드는 .meta와 커밋하지 않는 생성물은 유니티 없는 시험이 읽지 않는다."""
     paths = ["--", *(config.get("quickPaths") or ["."])]
-    names = batch.must(tree, "diff", "--name-only", commit, *paths).splitlines()
-    names += batch.must(tree, "ls-files", "--others", "--exclude-standard", *paths).splitlines()
+    names = must(tree, "diff", "--name-only", commit, *paths).splitlines()
+    names += must(tree, "ls-files", "--others", "--exclude-standard", *paths).splitlines()
     ignore = ["*.meta", *config.get("generatedIgnore", [])]
     return [name for name in names if not any(fnmatch.fnmatch(name, pattern) for pattern in ignore)]

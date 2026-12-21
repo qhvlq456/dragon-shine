@@ -8,10 +8,11 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import subprocess
 import time
 from pathlib import Path
 from typing import Callable, Iterator
+
+from gitcmd import git
 
 LOCK_WAIT_SECONDS = 30
 RETRY_SECONDS = 0.05
@@ -19,7 +20,7 @@ RETRY_SECONDS = 0.05
 
 def shared_root(root: Path) -> Path:
     """워크트리에서 불러도 상태 파일은 저장소 본체의 것 하나다(git에 매이지 않아 본체에만 있다)."""
-    done = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root, capture_output=True, text=True, encoding="utf-8")
+    done = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
     common = Path(done.stdout.strip()) if done.returncode == 0 else Path()
     return common.parent if common.name == ".git" else root
 
@@ -53,10 +54,24 @@ def locked(path: Path) -> Iterator[None]:
         os.close(handle)  # 닫으면 잠금도 풀린다
 
 
+@contextlib.contextmanager
+def hold(path: Path, wait: float = 0) -> Iterator[bool]:
+    """path를 혼자 쥔다(wait초까지 기다림). 쥐었는지 돌려준다. 프로그램이 죽으면 운영체제가 푼다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = os.open(path, os.O_CREAT | os.O_RDWR)
+    try:
+        deadline = time.monotonic() + wait
+        while not (mine := try_lock(handle)) and time.monotonic() < deadline:
+            time.sleep(RETRY_SECONDS)
+        yield mine
+    finally:
+        os.close(handle)
+
+
 def write_json(path: Path, data: dict) -> None:
     """읽는 쪽이 반쯤 쓴 파일을 보지 않게 통째로 바꾼다."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_suffix(".part")
+    part = path.with_suffix(f".{os.getpid()}.part")  # 잠금 없이 쓰는 곳도 있어 프로그램마다 다른 이름
     part.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     when_readable(lambda: os.replace(part, path))
 

@@ -14,7 +14,18 @@ from pathlib import Path
 from unittest import mock
 
 import test_crew
-from test_crew import crew, git, run
+from test_crew import crew, git, run  # scripts 폴더를 찾는 길도 여기서 열린다
+
+import batch
+import lease
+import lock_file
+import pool_files
+import pool_health
+import pool_slots
+import pool_submit
+import pool_test
+import tell
+import unity_editor
 
 BRANCH = "claude/nice-hellman-1d0883"
 
@@ -34,18 +45,19 @@ class LeaseTests(test_crew.WorktreeTests):
             self.during()
             return self.code
 
-        for name, fake in (("editor_busy", lambda tree: self.busy), ("blank_editor_scene", lambda tree: None), ("test_slot", fake_test),
-                           ("announce", lambda _, text: self.said.append(text)), ("USE_WAIT_SECONDS", 0.2)):
-            patch = mock.patch.object(crew, name, fake)
+        for module, name, fake in ((unity_editor, "editor_busy", lambda tree: self.busy), (unity_editor, "blank_editor_scene", lambda tree: None),
+                                   (pool_test, "test_slot", fake_test), (tell, "announce", lambda _, text: self.said.append(text)),
+                                   (pool_slots, "USE_WAIT_SECONDS", 0.2)):
+            patch = mock.patch.object(module, name, fake)
             patch.start()
             self.addCleanup(patch.stop)
-        patch = mock.patch.object(crew.lease, "now", lambda: self.clock)
+        patch = mock.patch.object(lock_file, "now", lambda: self.clock)
         patch.start()
         self.addCleanup(patch.stop)
         self.setting(editors={"pool": 1}, batch={"generatedIgnore": ["늘바뀜/*"]})
         self.tree = self.repo / ".claude" / "worktrees" / "pool_a"
         git(self.repo, "worktree", "add", "-q", "--detach", str(self.tree), "main")
-        self.lock = crew.pool_paths(self.repo, "pool_a")[0]
+        self.lock = pool_files.pool_paths(self.repo, "pool_a")[0]
 
     def setting(self, **sections) -> None:
         (self.repo / "shine.config.json").write_text(json.dumps(sections), encoding="utf-8")
@@ -62,7 +74,7 @@ class LeaseTests(test_crew.WorktreeTests):
         return next(line for line in self.pool("show")[1].splitlines() if line.startswith(f"[풀] {slot}"))
 
     def holder(self) -> str:
-        return crew.holder(self.repo, "pool_a")
+        return pool_slots.holder(self.repo, "pool_a")
 
     # ---------- 임대와 거두기 ----------
     def test_expired_slot_goes_to_the_next_one_who_asks(self) -> None:
@@ -124,7 +136,7 @@ class LeaseTests(test_crew.WorktreeTests):
         self.pool("take")
         (self.tree / "새것.txt").write_text("새것", encoding="utf-8")
         self.later(21)
-        with mock.patch.object(crew.lease.shutil, "copy2", side_effect=OSError("디스크 가득")):
+        with mock.patch.object(lease.shutil, "copy2", side_effect=OSError("디스크 가득")):
             self.assertEqual(self.pool("take", "b", "--branch", "main")[0], 1)
         self.assertEqual(self.holder(), "a")
         self.assertTrue((self.tree / "새것.txt").exists())
@@ -149,9 +161,9 @@ class LeaseTests(test_crew.WorktreeTests):
 
         def grab(who: str) -> None:
             gate.wait()
-            if crew.reclaim(self.repo, "pool_a", who):
+            if pool_slots.reclaim(self.repo, "pool_a", who):
                 got.append(("거둠", who))
-            if crew.take_slot(self.repo, "pool_a", who, None) is None:
+            if pool_slots.take_slot(self.repo, "pool_a", who, None) is None:
                 got.append(("잡음", who))
 
         threads = [threading.Thread(target=grab, args=(who,)) for who in "bc"]
@@ -162,12 +174,12 @@ class LeaseTests(test_crew.WorktreeTests):
         self.assertEqual(sorted(what for what, _ in got), ["거둠", "잡음"], got)
 
     def test_batch_and_main_are_never_reclaimed(self) -> None:
-        self.assertIsNone(crew.take_slot(self.repo, "pool_a", crew.BATCH_WHO, None))
+        self.assertIsNone(pool_slots.take_slot(self.repo, "pool_a", pool_files.BATCH_WHO, None))
         self.pool("take", "m", "--slots", "main")
         self.later(500)
         self.assertEqual(self.pool("take", "b")[0], 1)
         self.assertEqual(self.pool("take", "c", "--slots", "main")[0], 1)
-        self.assertEqual((self.holder(), crew.holder(self.repo, "main")), (crew.BATCH_WHO, "m"))
+        self.assertEqual((self.holder(), pool_slots.holder(self.repo, "main")), (pool_files.BATCH_WHO, "m"))
         self.assertNotIn("만료", self.line())
 
     def test_submit_reclaims_an_expired_slot(self) -> None:
@@ -175,19 +187,19 @@ class LeaseTests(test_crew.WorktreeTests):
         git(self.repo, "remote", "add", "origin", str(self.repo))
         self.pool("take")
         self.later(21)
-        crew.batch.put(self.repo, crew.batch.Submission("b", "main", git(self.repo, "rev-parse", "main")))
+        batch.put(self.repo, batch.Submission("b", "main", git(self.repo, "rev-parse", "main")))
         args = crew.build_parser().parse_args(["pool", "submit", "--root", str(self.repo), "--who", "b"])
-        self.assertEqual(crew.open_batch(self.repo, args, "main"), "pool_a")
-        self.assertEqual(self.holder(), crew.BATCH_WHO)
+        self.assertEqual(pool_submit.open_batch(self.repo, args, "main"), "pool_a")
+        self.assertEqual(self.holder(), pool_files.BATCH_WHO)
 
     def test_any_waiter_runs_what_others_left_in_the_inbox(self) -> None:
         # 올린 쪽의 기다림이 꺼져도, 살아 있는 다른 기다림이 빈 자리에서 대신 돌린다
         self.setting(batch={"integrate": "main"}, editors={"pool": 1})
         git(self.repo, "remote", "add", "origin", str(self.repo))
-        crew.batch.put(self.repo, crew.batch.Submission("gone", "main", git(self.repo, "rev-parse", "main")))
+        batch.put(self.repo, batch.Submission("gone", "main", git(self.repo, "rev-parse", "main")))
         args = crew.build_parser().parse_args(["pool", "submit", "--root", str(self.repo), "--who", "alive"])
-        self.assertEqual(crew.open_batch(self.repo, args, "main"), "pool_a")
-        self.assertEqual(self.holder(), crew.BATCH_WHO)
+        self.assertEqual(pool_submit.open_batch(self.repo, args, "main"), "pool_a")
+        self.assertEqual(self.holder(), pool_files.BATCH_WHO)
 
     def test_lock_from_the_old_tool_starts_its_lease_when_someone_asks(self) -> None:
         self.lock.parent.mkdir(parents=True, exist_ok=True)
@@ -199,7 +211,7 @@ class LeaseTests(test_crew.WorktreeTests):
         self.assertEqual(self.pool("take", "b")[0], 0)
         # 옛 도구가 풀고 다시 잡으면 앞사람의 임대 파일이 남아 있다
         self.lock.write_text(f"old {self.clock.isoformat(timespec='seconds')}", encoding="utf-8")
-        self.assertIsNone(crew.lease.read(self.lock))
+        self.assertIsNone(lease.read(self.lock))
         self.assertEqual(self.pool("free", "old")[0], 0)
         self.assertEqual(list(self.lock.parent.glob("pool_a.lease")), [])
 
@@ -283,7 +295,7 @@ class LeaseTests(test_crew.WorktreeTests):
         self.pool("take", "m", "--slots", "main", "--branch", BRANCH)
         self.assertEqual(self.pool("test", "m")[0], 0)
         self.assertEqual(git(self.repo, "rev-parse", "--abbrev-ref", "HEAD"), "main")
-        self.assertEqual(crew.holder(self.repo, "main"), "")
+        self.assertEqual(pool_slots.holder(self.repo, "main"), "")
 
     # ---------- show ----------
     def test_show_shouts_when_a_slot_idles_while_someone_waits(self) -> None:
@@ -292,11 +304,11 @@ class LeaseTests(test_crew.WorktreeTests):
         self.pool("take", "b")
         self.assertNotIn("자리가 놀고 있음", self.pool("show")[1])
         self.later(21)
-        crew.join_queue(self.repo, "b")
+        pool_files.join_queue(self.repo, "b")
         self.assertIn("[자리가 놀고 있음] pool_a(a의 임대 만료) ← 기다림: b", self.pool("show")[1])
         self.pool("free")
-        crew.leave_queue(self.repo, "b")
-        crew.batch.put(self.repo, crew.batch.Submission("c", "main", "0" * 40))
+        pool_files.leave_queue(self.repo, "b")
+        batch.put(self.repo, batch.Submission("c", "main", "0" * 40))
         self.assertIn("[자리가 놀고 있음] pool_a(비어 있음) ← 기다림: c", self.pool("show")[1])
 
     # ---------- 못 꺼내는 자리와 멈춘 묶음 ----------
@@ -311,47 +323,47 @@ class LeaseTests(test_crew.WorktreeTests):
         self.setting(batch={"integrate": "main"}, editors={"pool": 2, "minFreeMemoryGb": 0})
         git(self.repo, "worktree", "add", "-q", "--detach", str(self.tree.with_name("pool_b")), "main")
         git(self.repo, "remote", "add", "origin", str(self.repo))
-        crew.batch.put(self.repo, crew.batch.Submission("b", "main", git(self.repo, "rev-parse", "main")))
+        batch.put(self.repo, batch.Submission("b", "main", git(self.repo, "rev-parse", "main")))
         return crew.build_parser().parse_args(["pool", "submit", "--root", str(self.repo), "--who", "b", "--poll-seconds", "0", "--wait-minutes", "240"])
 
     def test_index_lock_left_by_a_killed_git_is_cleared(self) -> None:
         # 끊긴 git이 남긴 index.lock 하나로 네 세션의 시험이 31분 멈췄다(2026-12-21)
         args, lock = self.two_slots(), self.left_index_lock(30)
-        self.assertEqual(crew.open_batch(self.repo, args, "main"), "pool_a")
+        self.assertEqual(pool_submit.open_batch(self.repo, args, "main"), "pool_a")
         self.assertFalse(lock.exists())
 
     def test_fresh_index_lock_is_kept_and_the_next_slot_is_used(self) -> None:
         args, lock = self.two_slots(), self.left_index_lock(0)
-        self.assertEqual(crew.open_batch(self.repo, args, "main"), "pool_b")
+        self.assertEqual(pool_submit.open_batch(self.repo, args, "main"), "pool_b")
         self.assertTrue(lock.exists(), "방금 생긴 잠금은 도는 git의 것일 수 있다")
         self.assertEqual(self.holder(), "", "못 꺼낸 자리는 놓는다")
 
     def test_waiting_ends_with_a_reason_when_nothing_starts(self) -> None:
         args = self.two_slots()
         clock = iter(range(0, 100000, 60))
-        with mock.patch.object(crew, "lead_batch", lambda *_: False), mock.patch.object(crew.time, "monotonic", lambda: next(clock)):
-            with self.assertRaises(crew.pool_health.Stalled) as stopped:
-                crew.wait_result(self.repo, args, "없는커밋", "main", {})
+        with mock.patch.object(pool_submit, "lead_batch", lambda *_: False), mock.patch.object(pool_submit.time, "monotonic", lambda: next(clock)):
+            with self.assertRaises(pool_health.Stalled) as stopped:
+                pool_submit.wait_result(self.repo, args, "없는커밋", "main", {})
         self.assertIn("pool_a", str(stopped.exception))
         self.assertIn("멈춤", " ".join(self.said))
 
     def test_waiting_ends_when_a_batch_runs_too_long(self) -> None:
         args = self.two_slots()
-        crew.take_slot(self.repo, "pool_a", crew.BATCH_WHO, None)
-        crew.batch.collect(self.repo, "pool_a")
+        pool_slots.take_slot(self.repo, "pool_a", pool_files.BATCH_WHO, None)
+        batch.collect(self.repo, "pool_a")
         self.later(59)
-        self.assertEqual(crew.pool_health.too_long(crew.busy_minutes(self.repo)), "")
+        self.assertEqual(pool_health.too_long(pool_submit.busy_minutes(self.repo)), "")
         self.later(2)
-        with mock.patch.object(crew, "lead_batch", lambda *_: False), self.assertRaises(crew.pool_health.Stalled) as stopped:
-            crew.wait_result(self.repo, args, "없는커밋", "main", {})
+        with mock.patch.object(pool_submit, "lead_batch", lambda *_: False), self.assertRaises(pool_health.Stalled) as stopped:
+            pool_submit.wait_result(self.repo, args, "없는커밋", "main", {})
         self.assertIn("너무 오래", str(stopped.exception))
 
     def test_fetch_that_never_answers_does_not_hold_the_others(self) -> None:
         def silent(*_, timeout=None, **__):
             raise subprocess.TimeoutExpired("git", timeout)
 
-        with mock.patch.object(crew.pool_health.subprocess, "run", silent):
-            crew.pool_health.fetch(self.repo, 1)
+        with mock.patch.object(pool_health.subprocess, "run", silent):
+            pool_health.fetch(self.repo, 1)
 
     def test_waiting_goes_on_while_every_slot_is_used(self) -> None:
         args = self.two_slots()
@@ -359,8 +371,8 @@ class LeaseTests(test_crew.WorktreeTests):
         self.pool("take", "x")
         self.pool("take", "y")
         clock = iter(range(0, 100000, 60))
-        with mock.patch.object(crew, "lead_batch", lambda *_: False), mock.patch.object(crew.time, "monotonic", lambda: next(clock)):
-            self.assertIsNone(crew.wait_result(self.repo, args, "없는커밋", "main", {}))
+        with mock.patch.object(pool_submit, "lead_batch", lambda *_: False), mock.patch.object(pool_submit.time, "monotonic", lambda: next(clock)):
+            self.assertIsNone(pool_submit.wait_result(self.repo, args, "없는커밋", "main", {}))
 
 
 class EditorBusyTests(unittest.TestCase):
@@ -371,8 +383,8 @@ class EditorBusyTests(unittest.TestCase):
             out = f"1\tready\t{self.TREE}\tx\n" if command[1:] == ["status"] and opened else editor if "editor" in command else tests if "test" in command else ""
             return subprocess.CompletedProcess(command, 0, out, "")
 
-        with mock.patch.object(crew.shutil, "which", lambda _: "unity"), mock.patch.object(crew.subprocess, "run", fake):
-            return crew.editor_busy(self.TREE)
+        with mock.patch.object(unity_editor.shutil, "which", lambda _: "unity"), mock.patch.object(unity_editor.subprocess, "run", fake):
+            return unity_editor.editor_busy(self.TREE)
 
     def test_only_a_resting_or_closed_editor_is_free(self) -> None:
         rest = '{"playMode": "stopped", "compiling": false}'

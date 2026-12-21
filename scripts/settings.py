@@ -9,10 +9,10 @@ from __future__ import annotations
 import json
 import re
 import string
-import subprocess
 from pathlib import Path
 
 import board
+from gitcmd import git
 
 CONFIG_CANDIDATES = ("shine.config.json", "docs/shine.config.json", "Docs/shine.config.json")
 POOL_NAME = re.compile(r"pool_[a-z]")
@@ -25,10 +25,15 @@ class SettingError(Exception):
 def read(cwd: Path, commit: str) -> tuple[str, dict]:
     """그 커밋의 설정 파일 경로와 내용. 없으면 빈 값."""
     for where in CONFIG_CANDIDATES:
-        shown = subprocess.run(["git", "show", f"{commit}:{where}"], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        shown = git(cwd, "show", f"{commit}:{where}")
         if shown.returncode == 0:
             return where, json.loads(shown.stdout)
     return "", {}
+
+
+def batch(cwd: Path, commit: str) -> dict:
+    """그 커밋의 설정에서 묶음 시험(batch) 칸."""
+    return read(cwd, commit)[1].get("batch", {})
 
 
 def integrate(root: Path, *given: str) -> str:
@@ -40,7 +45,7 @@ def integrate(root: Path, *given: str) -> str:
     for name in dict.fromkeys(n for n in names if n):
         ref = tip_ref(root, name)
         if ref:
-            found.append((named(read(root, ref)[1]) == name, git_out(root, "log", "-1", "--format=%ct", ref), name))
+            found.append((named(read(root, ref)[1]) == name, git(root, "log", "-1", "--format=%ct", ref).stdout.strip(), name))
     valid = [item for item in found if item[0]]
     return max(valid)[2] if valid else (found[0][2] if found else "")
 
@@ -51,13 +56,9 @@ def named(config: dict) -> str:
 
 def tip_ref(root: Path, name: str) -> str:
     for ref in (f"refs/remotes/origin/{name}", f"refs/heads/{name}"):
-        if subprocess.run(["git", "rev-parse", "-q", "--verify", ref], cwd=root, capture_output=True).returncode == 0:
+        if git(root, "rev-parse", "-q", "--verify", ref).returncode == 0:
             return ref
     return ""
-
-
-def git_out(root: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8").stdout.strip()
 
 
 def source(root: Path) -> str:

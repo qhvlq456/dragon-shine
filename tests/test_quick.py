@@ -17,7 +17,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import batch  # noqa: E402
 import crew  # noqa: E402
+import heavy  # noqa: E402
+import pool_test  # noqa: E402
+import pure_test  # noqa: E402
 import quick  # noqa: E402
+import unity_editor  # noqa: E402
 
 TRX = """<?xml version="1.0" encoding="utf-8"?>
 <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>{results}</Results>
@@ -72,7 +76,7 @@ class QuickTests(unittest.TestCase):
         self.assertIsNone(quick.read(self.results()))
 
     def test_editor_gets_one_exact_name_per_line(self) -> None:
-        editor = crew.UnityEditor("unity", self.repo, "pool_a")
+        editor = unity_editor.UnityEditor("unity", self.repo, "pool_a")
         editor.result.parent.mkdir(parents=True)
         sent = []
         editor.call = lambda *args, timeout: sent.extend(args) or editor.result.write_text("Passed\t0.1\tT.B.Two\n", encoding="utf-8") and mock.Mock(returncode=0)
@@ -102,14 +106,14 @@ class QuickTests(unittest.TestCase):
 
     @contextlib.contextmanager
     def heavy(self):
-        with mock.patch.object(crew, "heavy_limit", lambda root: crew.heavy.Limit(1, 1)), \
+        with mock.patch.object(pure_test, "heavy_limit", lambda root: heavy.Limit(1, 1)), \
                 mock.patch.dict(os.environ, {"DRAGON_SHINE_HEAVY_DIR": str(self.repo.parent / "줄")}):
             yield
 
     def quick_test(self, code: int, rows: tuple) -> str | None:
         self.script(code, rows)
         with contextlib.redirect_stdout(io.StringIO()), self.heavy():
-            return crew.quick_test(self.repo, self.repo, git(self.repo, "rev-parse", "HEAD"), self.config(), "a")
+            return pure_test.quick_test(self.repo, self.repo, git(self.repo, "rev-parse", "HEAD"), self.config(), "a")
 
     def test_passing_run_leaves_its_list_and_old_results_are_not_reused(self) -> None:
         self.results(("T.Old", "One", "Passed"))
@@ -128,8 +132,8 @@ class QuickTests(unittest.TestCase):
         self.script(code, rows)
         said = io.StringIO()
         with contextlib.redirect_stdout(said), self.heavy():
-            reason = crew.quick_first(self.repo, self.repo, "a", self.config())
-            return crew.run_rest(self.repo, self.repo, editor, self.config(), reason), skips, said.getvalue()
+            reason = pool_test.quick_first(self.repo, self.repo, "a", self.config())
+            return pool_test.run_rest(self.repo, self.repo, editor, self.config(), reason), skips, said.getvalue()
 
     def test_pool_test_runs_only_the_rest_after_passing(self) -> None:
         code, skips, said = self.after_quick(0, (("T.A", "One", "Passed"),))

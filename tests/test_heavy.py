@@ -17,8 +17,8 @@ from unittest import mock
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "scripts"))
 
-import crew  # noqa: E402
 import heavy  # noqa: E402
+import pure_test  # noqa: E402
 
 CREW = str(SKILL / "scripts" / "crew.py")
 WAIT_SECONDS = 120  # 컴퓨터가 바쁘면 우선순위를 낮춘 명령은 시작에만 몇 초가 걸린다
@@ -184,7 +184,7 @@ class HeavyTests(unittest.TestCase):
                         f"'{heavy.TICKET_ENV}')}}, open(os.environ['SEEN'], 'w'))\nprint('깨진 시험')\nsys.exit(1)\n", encoding="utf-8")
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
-            reason = crew.quick_test(root, root, sha, {"quickTest": f'"{Path(sys.executable).as_posix()}" "{body.as_posix()}"'}, "a")
+            reason = pure_test.quick_test(root, root, sha, {"quickTest": f'"{Path(sys.executable).as_posix()}" "{body.as_posix()}"'}, "a")
         self.assertIn("깨진 시험", reason or "", said.getvalue())
         env = json.loads(seen.read_text(encoding="utf-8"))
         self.assertEqual((env["MSBUILDDISABLENODEREUSE"], env["UseSharedCompilation"]), ("1", "false"))

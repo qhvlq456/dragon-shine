@@ -10,23 +10,21 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
-import hashlib
 import json
 import os
 import re
-import subprocess
-import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Iterator, Protocol
+from typing import Callable, Protocol
 
 import heavy
+import pool_files
 import quick
 import shine_files
+from gitcmd import content_key, must, patient
 
-HOLD_POLL_SECONDS = 0.05
 KEEP_REFS = 6
 RESULT_NAME_TRIES = 50
 KEEP_PASSED = 200
@@ -69,54 +67,15 @@ class Editor(Protocol):
     def run_playmode(self, name: str) -> list[TestRow] | None: ...
 
 
-# 다른 프로그램(백신 등)이 git 파일을 잠깐 쥐고 있을 때 나는 글. git은 0.1초도 안 기다리고 끝난다.
-HELD_FILE = re.compile(r"unable to write|could not write|couldn't set '|unable to create '.*\.lock'|unable to unlink", re.IGNORECASE)
-HELD_PAUSES = (0.2, 0.5, 1, 2, 4)
-
-
-def git(cwd: Path, *args: str, stdin: str | None = None, undo: Callable[[], None] | None = None) -> subprocess.CompletedProcess[str]:
-    """git 파일이 잠깐 잠겨 쓰지 못한 것이면 기다렸다가 다시 한다. undo = 다시 하기 전에 반쯤 한 것을 지우는 일."""
-    def once() -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=cwd, input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace")
-
-    done = once()
-    for pause in HELD_PAUSES:
-        if done.returncode == 0 or not HELD_FILE.search(done.stderr):
-            break
-        time.sleep(pause)
-        if undo:
-            undo()
-        done = once()
-    return done
-
-
-def must(cwd: Path, *args: str, **options) -> str:
-    done = git(cwd, *args, **options)
-    if done.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args[:3])}: {done.stderr.strip()[-300:]}")
-    return done.stdout.strip()
-
-
 # ---------- 올리기·결과 ----------
 def batch_dir(root: Path, *parts: str) -> Path:
-    return root.joinpath(".git", "editor-pool", "batch", *parts)
-
-
-def file_of(who: str) -> str:
-    return re.sub(r"[^\w.-]", "_", who) + ".json"
-
-
-def write_json(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_suffix(f".{os.getpid()}.part")
-    part.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(part, path)
+    return pool_files.folder(root, "batch", *parts)
 
 
 def put(root: Path, sub: Submission) -> None:
     """올린다. 같은 이름이 또 올리면 새 것으로 바뀐다."""
-    batch_dir(root, "done", file_of(sub.who)).unlink(missing_ok=True)
-    write_json(batch_dir(root, "inbox", file_of(sub.who)), asdict(sub))
+    batch_dir(root, "done", pool_files.file_of(sub.who)).unlink(missing_ok=True)
+    shine_files.write_json(batch_dir(root, "inbox", pool_files.file_of(sub.who)), asdict(sub))
 
 
 def running(root: Path) -> dict[str, list[str]]:
@@ -170,12 +129,12 @@ def finish(root: Path, slot: str, sub: Submission, outcome: Outcome) -> None:
         with shine_files.locked(path):
             commits = [sha for sha in passed_commits(root) if sha != sub.sha] + [sub.sha]
             shine_files.write_json(path, {"commits": commits[-KEEP_PASSED:]})
-    write_json(batch_dir(root, "done", file_of(sub.who)), {"sha": sub.sha, **asdict(outcome)})
-    batch_dir(root, "running", slot, file_of(sub.who)).unlink(missing_ok=True)
+    shine_files.write_json(batch_dir(root, "done", pool_files.file_of(sub.who)), {"sha": sub.sha, **asdict(outcome)})
+    batch_dir(root, "running", slot, pool_files.file_of(sub.who)).unlink(missing_ok=True)
 
 
 def take_result(root: Path, who: str, sha: str) -> Outcome | None:
-    path = batch_dir(root, "done", file_of(who))
+    path = batch_dir(root, "done", pool_files.file_of(who))
     if not path.exists():
         return None
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -184,20 +143,6 @@ def take_result(root: Path, who: str, sha: str) -> Outcome | None:
     path.unlink()
     data["failures"] = [tuple(f) for f in data["failures"]]
     return Outcome(**data)
-
-
-@contextlib.contextmanager
-def hold(path: Path, wait: float = 0) -> Iterator[bool]:
-    """path를 혼자 쥔다(wait초까지 기다림). 쥐었는지 돌려준다. 프로그램이 죽으면 운영체제가 푼다."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = os.open(path, os.O_CREAT | os.O_RDWR)
-    try:
-        deadline = time.monotonic() + wait
-        while not (mine := shine_files.try_lock(handle)) and time.monotonic() < deadline:
-            time.sleep(HOLD_POLL_SECONDS)
-        yield mine
-    finally:
-        os.close(handle)
 
 
 def leader_lock(root: Path) -> Path:
@@ -211,20 +156,11 @@ def run_lock(root: Path, slot: str) -> Path:
 
 def alive(root: Path, slot: str) -> bool:
     """그 자리의 묶음을 돌리는 프로그램이 살아 있는가."""
-    with hold(run_lock(root, slot)) as free:
+    with shine_files.hold(run_lock(root, slot)) as free:
         return not free
 
 
 # ---------- 같은 내용은 다시 돌리지 않기 ----------
-def content_key(cwd: Path, commit: str, paths: list[str]) -> str:
-    """시험에 쓰이는 폴더들의 내용 지문. 문서만 바뀐 커밋은 같은 지문이다."""
-    digest = hashlib.sha256()
-    for path in paths or ["."]:
-        spec = f"{commit}^{{tree}}" if path == "." else f"{commit}:{path}"
-        digest.update(f"{path} {git(cwd, 'rev-parse', '-q', '--verify', spec).stdout.strip()}\n".encode())
-    return digest.hexdigest()[:24]
-
-
 def passed_path(root: Path) -> Path:
     return batch_dir(root, "passed.json")
 
@@ -257,7 +193,7 @@ def full_passed(root: Path, tree: Path, commit: str, config: dict) -> dict | Non
 
 # ---------- 누구 것인지 ----------
 def changed_files(tree: Path, base: str, sub: Submission) -> set[str]:
-    return {line for line in git(tree, "diff", "--name-only", f"{base}...{sub.sha}").stdout.splitlines() if line}
+    return {line for line in patient(tree, "diff", "--name-only", f"{base}...{sub.sha}").stdout.splitlines() if line}
 
 
 def score(name: str, message: str, sub: Submission, files: set[str]) -> int:
@@ -299,7 +235,7 @@ class Batch:
         merged = []
         self.rebake = False
         for sub in subs:
-            done = git(self.tree, "merge", "-q", "--no-ff", "-m", f"합침(묶음): {sub.branch}", sub.sha, undo=self.wipe)
+            done = patient(self.tree, "merge", "-q", "--no-ff", "-m", f"합침(묶음): {sub.branch}", sub.sha, undo=self.wipe)
             if done.returncode == 0:
                 merged.append(sub)
                 continue
@@ -321,7 +257,7 @@ class Batch:
         if not all(any(fnmatch.fnmatch(f, pattern) for pattern in self.config.get("generated", [])) for f in files):
             return False
         for path in files:
-            if git(self.tree, "checkout", "--ours", "--", path).returncode == 0:
+            if patient(self.tree, "checkout", "--ours", "--", path).returncode == 0:
                 must(self.tree, "add", "--", path)
             else:
                 must(self.tree, "rm", "-q", "--", path)
@@ -334,7 +270,7 @@ class Batch:
         """에디터가 만든 파일을 묶음 커밋에 넣는다. 굽지 않았으면 새 .meta만."""
         ignore = self.config.get("generatedIgnore", [])
         paths = []
-        for line in git(self.tree, "status", "--porcelain", "-uall").stdout.splitlines():
+        for line in patient(self.tree, "status", "--porcelain", "-uall").stdout.splitlines():
             path = line[3:].strip('"')
             fresh_meta = line.startswith("??") and path.endswith(".meta")
             if (baked or fresh_meta) and not any(fnmatch.fnmatch(path, pattern) for pattern in ignore):
@@ -504,7 +440,7 @@ class Batch:
         who = "-".join(dict.fromkeys(re.sub(r"[^a-z0-9_]+", "_", sub.who.lower()).strip("_") or "work" for sub in subs))
         for number in range(1, RESULT_NAME_TRIES + 1):
             ref = f"batch/{who}" + (f"-{number}" if number > 1 else "")
-            if git(self.tree, "branch", ref, "HEAD").returncode == 0:
+            if patient(self.tree, "branch", ref, "HEAD").returncode == 0:
                 return ref
         raise RuntimeError(f"묶음 결과 분기를 만들지 못함: batch/{who}")
 
@@ -514,7 +450,7 @@ class Batch:
         ref = self.keep_result(subs)
         old = must(self.root, "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads/batch/").splitlines()
         for name in old[KEEP_REFS:]:
-            git(self.root, "branch", "-D", name)
+            patient(self.root, "branch", "-D", name)
         for sub in subs:
             self.out[sub.who] = Outcome("통과", "", [], ref, total)
 
