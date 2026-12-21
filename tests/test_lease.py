@@ -326,6 +326,17 @@ class LeaseTests(test_crew.WorktreeTests):
         batch.put(self.repo, batch.Submission("b", "main", git(self.repo, "rev-parse", "main")))
         return crew.build_parser().parse_args(["pool", "submit", "--root", str(self.repo), "--who", "b", "--poll-seconds", "0", "--wait-minutes", "240"])
 
+    def test_submit_killed_midway_is_shown(self) -> None:
+        # 세션이 쉬며 올리던 명령이 같이 끊겨 두 시간 동안 아무도 몰랐다(2026-12-21)
+        self.setting(batch={"integrate": "main"}, editors={"pool": 1})
+        folder = batch.batch_dir(self.repo, "asking")
+        with pool_health.asking(folder, "b", "일"):
+            self.assertNotIn("올리다 끊김", self.pool("show")[1])
+            kept = (folder / "b.json").read_text(encoding="utf-8")
+        self.assertNotIn("올리다 끊김", self.pool("show")[1])
+        (folder / "b.json").write_text(kept, encoding="utf-8")
+        self.assertRegex(self.pool("show")[1], r"올리다 끊김\] b\(일")
+
     def test_index_lock_left_by_a_killed_git_is_cleared(self) -> None:
         # 끊긴 git이 남긴 index.lock 하나로 네 세션의 시험이 31분 멈췄다(2026-12-21)
         args, lock = self.two_slots(), self.left_index_lock(30)

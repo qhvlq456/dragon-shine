@@ -10,6 +10,7 @@ import heavy
 import lease
 import lock_file
 import pool_files
+import pool_health
 import pool_slots
 import pool_submit
 import pool_take
@@ -96,6 +97,8 @@ def show_pool(root: Path, args: argparse.Namespace) -> int:
     say("[대기 줄] " + (" → ".join(w for w, _ in pool_files.read_queue(root)) or "없음"))
     if now := batch.running(root):
         say("[묶음 도는 중] " + ", ".join(f"{slot}({', '.join(names)})" for slot, names in now.items()))
+    if lost := pool_health.left_behind(batch.batch_dir(root, "asking")):
+        say(f"⚠⚠ [올리다 끊김] {', '.join(lost)} ← 그 세션이 결과를 못 받음. 같은 명령을 다시 부르게 할 것")
     names = [path.stem for path in batch.batch_dir(root, "inbox").glob("*.json")]
     idle = idle_slots(root, slots)
     if idle and (names or pool_files.read_queue(root)):

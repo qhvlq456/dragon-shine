@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
+from typing import Iterator
 
 import shine_files
 
@@ -44,6 +48,31 @@ def too_long(minutes: dict[str, float]) -> str:
     """시작한 뒤 너무 오래 도는 묶음이 있으면 알릴 글, 아니면 빈 글."""
     late = [f"{slot} {age:.0f}분째" for slot, age in minutes.items() if age >= LONG_BATCH_MINUTES]
     return f"묶음 시험이 너무 오래 돎({', '.join(late)}). 에디터가 멈췄는지 볼 것." if late else ""
+
+
+@contextlib.contextmanager
+def asking(folder: Path, name: str, branch: str) -> Iterator[None]:
+    """올리는 동안 적어 두고 끝나면 지운다. 세션이 쉬며 이 프로그램이 끊기면 글이 남아 left_behind가 찾는다."""
+    with shine_files.hold(folder / f"{name}.lock") as mine:
+        note = folder / f"{name}.json"
+        if mine:
+            shine_files.write_json(note, {"branch": branch, "at": datetime.now().strftime("%m-%d %H:%M")})
+        try:
+            yield
+        finally:
+            if mine:
+                shine_files.remove(note)
+
+
+def left_behind(folder: Path) -> list[str]:
+    """올리다 끊긴 것: 글은 남았는데 쥔 프로그램이 없다."""
+    lost = []
+    for note in sorted(folder.glob("*.json")):
+        with shine_files.hold(note.with_suffix(".lock")) as free:
+            if free and note.exists():
+                data = json.loads(note.read_text(encoding="utf-8"))
+                lost.append(f"{note.stem}({data['branch']}, {data['at']})")
+    return lost
 
 
 class StallWatch:

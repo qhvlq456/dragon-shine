@@ -115,6 +115,11 @@ def submit_precheck(root: Path, args: argparse.Namespace, cwd: Path, branch: str
 
 def cmd_submit(root: Path, args: argparse.Namespace) -> int:
     """분기를 묶음에 올리고 결과를 기다린다(백그라운드로 한 번만 부른다)."""
+    with pool_health.asking(batch.batch_dir(root, "asking"), Path(pool_files.file_of(args.who)).stem, args.branch or "지금 분기"):
+        return submit(root, args)
+
+
+def submit(root: Path, args: argparse.Namespace) -> int:
     cwd = Path.cwd()
     branch = args.branch or git(cwd, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
     sha = git(cwd, "rev-parse", "-q", "--verify", f"{branch}^{{commit}}").stdout.strip()
