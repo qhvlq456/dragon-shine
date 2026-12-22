@@ -51,7 +51,7 @@ def fake_plan():
         SimpleNamespace(id="M3", status="▶ 진행 중", theme="밸런스", doc="", concept="", phases=[]),
         SimpleNamespace(id="M4", status="후보", theme="출시", doc="", concept="", phases=[]),
     ]
-    return SimpleNamespace(milestones=ms, later=["드래곤 두 마리 — 왜: 사용자"], config={"name": "Dragon Relay"})
+    return SimpleNamespace(milestones=ms, later=["드래곤 두 마리 — 왜: 사용자"], config={"name": "Sample Game"})
 
 
 class RoadmapHtmlTest(unittest.TestCase):

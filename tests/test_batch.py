@@ -120,16 +120,16 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(editor.calls[-1], "full", "맞춘 뒤에 시험")
 
     def test_code_change_runs_whole_playmode_without_names(self) -> None:
-        config = {**self.CONFIG, "playmodeAll": "DragonIdle.Tests", "playmodePaths": ["Assets"]}
+        config = {**self.CONFIG, "playmodeAll": "Game.Tests", "playmodePaths": ["Assets"]}
         editor = FakeEditor(self.tree, {"T.One": lambda tree: None})
         names, plain = [], editor.run_playmode
         editor.run_playmode = lambda name: names.append(name) or plain(name)
         out = batch.run_batch(self.repo, self.tree, "main", [self.branch("a", "A.cs", "a")], editor, config)
         self.assertEqual(out["a"].status, "통과")
-        self.assertEqual(names, ["DragonIdle.Tests"], "이름을 안 올려도 바뀐 화면·코드면 PlayMode 전체")
+        self.assertEqual(names, ["Game.Tests"], "이름을 안 올려도 바뀐 화면·코드면 PlayMode 전체")
 
     def test_whole_playmode_failure_fails_the_batch(self) -> None:
-        config = {**self.CONFIG, "playmodeAll": "DragonIdle.Tests", "playmodePaths": ["Assets"]}
+        config = {**self.CONFIG, "playmodeAll": "Game.Tests", "playmodePaths": ["Assets"]}
         editor = FakeEditor(self.tree, {"T.One": lambda tree: None})
         editor.run_playmode = lambda name: [batch.TestRow("P.Window", "Failed", 1, "창이 안 열림")]
         out = batch.run_batch(self.repo, self.tree, "main", [self.branch("a", "A.cs", "a")], editor, config)
@@ -137,7 +137,7 @@ class BatchTests(unittest.TestCase):
         self.assertEqual([n for n, _ in out["a"].failures], ["P.Window"])
 
     def test_change_outside_playmode_paths_skips_whole_playmode(self) -> None:
-        config = {**self.CONFIG, "playmodeAll": "DragonIdle.Tests", "playmodePaths": ["Assets/Scripts"]}
+        config = {**self.CONFIG, "playmodeAll": "Game.Tests", "playmodePaths": ["Assets/Scripts"]}
         editor = FakeEditor(self.tree, {"T.One": lambda tree: None})
         out = batch.run_batch(self.repo, self.tree, "main", [self.branch("a", "A.cs", "a")], editor, config)
         self.assertEqual(out["a"].status, "통과")
