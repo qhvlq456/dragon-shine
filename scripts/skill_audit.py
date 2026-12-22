@@ -10,7 +10,7 @@
 보고 항목:
   - 출처: 내 스킬 / gstack / 외부 팩(pstack 등) / 외부(링크) — 출처별로 고칠 수 있는 범위가 다르다.
     "내 스킬"은 프로젝트 shine.config.json의 "ownSkills"(fnmatch 패턴 목록)로 정한다. 글자로 추측하지 않는다.
-  - 빈 폴더: SKILL.md가 없는 폴더(설치 잔여물)
+  - 빈 폴더: SKILL.md가 없는 폴더(설치 잔여물). 점으로 시작하는 폴더와 앱이 스킬을 모아 두는 폴더는 뺀다
   - 이름 불일치: 폴더 이름 ≠ SKILL.md의 name
   - 중복: 같은 name을 가진 스킬, 내용이 같은 스킬
   - 겹침: 설명(description) 단어가 많이 겹치는 쌍(병합 후보)
@@ -34,6 +34,7 @@ import settings  # noqa: E402
 
 DEFAULT_DIRS = (".agents/skills", ".claude/skills")
 OVERLAP_THRESHOLD = 0.34
+APP_FOLDERS = ("synced",)  # AI 앱이 받아 온 스킬을 넣어 두는 폴더: 그 안은 앱이 관리한다
 PROPOSE_LIMIT = 8
 STOP_WORDS = {
     "use", "for", "the", "a", "an", "and", "or", "to", "of", "in", "on", "when", "with", "this", "that", "is", "are",
@@ -81,10 +82,11 @@ def own_patterns(root: Path) -> list[str]:
 
 
 def source_of(folder: Path, name: str, own: list[str]) -> str:
-    if folder.is_symlink() or is_junction(folder):
-        return "외부(링크)"
+    """내 스킬 패턴을 링크보다 먼저 본다: 내 스킬을 원본 폴더에 연결해 설치하면 전부 링크다(2026-12-22: 내 스킬이 0개로 나왔다)."""
     if any(fnmatch.fnmatch(folder.name, pattern) for pattern in own):
         return "내 스킬"
+    if folder.is_symlink() or is_junction(folder):
+        return "외부(링크)"
     if (folder / ".gstack-owned").exists() or "gstack" in name or "gstack" in folder.name:
         return "gstack"
     return "외부 팩"
@@ -107,6 +109,13 @@ def similarity(a: str, b: str) -> float:
     return len(left & right) / len(left | right)
 
 
+def is_leftover(folder: Path) -> bool:
+    """SKILL.md 없는 폴더가 설치 잔여물인가. 점으로 시작하는 폴더(휴지통 등)와 앱이 스킬을 모아 두는 폴더는 아니다."""
+    if folder.name.startswith(".") or folder.name in APP_FOLDERS:
+        return False
+    return not any(folder.glob("*/SKILL.md")) and not any(folder.glob("*/*/SKILL.md"))
+
+
 def scan(dirs: list[Path], own: list[str]) -> tuple[list[Skill], list[Path], list[Path]]:
     skills: list[Skill] = []
     empty: list[Path] = []
@@ -121,7 +130,8 @@ def scan(dirs: list[Path], own: list[str]) -> tuple[list[Skill], list[Path], lis
         for folder in sorted(p for p in base.iterdir() if p.is_dir()):
             skill_file = folder / "SKILL.md"
             if not skill_file.is_file():
-                empty.append(folder)
+                if is_leftover(folder):
+                    empty.append(folder)
                 continue
             name, description = read_frontmatter(skill_file)
             digest = hashlib.sha1(skill_file.read_bytes()).hexdigest()
