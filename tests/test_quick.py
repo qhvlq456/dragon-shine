@@ -106,7 +106,7 @@ class QuickTests(unittest.TestCase):
 
     @contextlib.contextmanager
     def heavy(self):
-        with mock.patch.object(pure_test, "heavy_limit", lambda root: heavy.Limit(1, 1)), \
+        with mock.patch.object(heavy, "limit_of", lambda root: heavy.Limit(1, 1)), \
                 mock.patch.dict(os.environ, {"DRAGON_SHINE_HEAVY_DIR": str(self.repo.parent / "줄")}):
             yield
 
