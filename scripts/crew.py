@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import heavy  # noqa: E402
 import lock_file  # noqa: E402
 import pool_files  # noqa: E402
 import pool_log  # noqa: E402
@@ -122,7 +123,7 @@ def build_parser() -> argparse.ArgumentParser:
     heavy_run = sub.add_parser("heavy", usage="crew.py heavy [--who 이름] [--root 저장소] -- <명령>")
     heavy_run.add_argument("--root", help="개수를 읽을 프로젝트(기본 지금 폴더의 저장소). 설정이 없는 저장소에서 부를 때 준다")
     heavy_run.add_argument("--who", help="줄에 보일 이름(기본 현재 분기)")
-    heavy_run.set_defaults(func=pure_test.cmd_heavy)
+    heavy_run.set_defaults(func=heavy.cmd_heavy)
 
     pure = sub.add_parser("pure-test", help="유니티 없는 순수 시험을 지금 커밋으로 돌리고 기록(에디터 자리 안 씀)")
     pure.add_argument("--root", help="기록을 둘 저장소(기본 지금 폴더의 저장소 본체)")

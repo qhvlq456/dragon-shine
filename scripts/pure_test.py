@@ -1,4 +1,4 @@
-"""에디터를 쓰지 않는 시험: 무거운 명령의 차례 서기와 유니티 없는 순수 시험(crew.py heavy, pure-test)."""
+"""유니티 없는 순수 시험(crew.py pure-test). 무거운 명령의 차례 서기는 heavy.py."""
 
 from __future__ import annotations
 
@@ -12,36 +12,10 @@ import heavy
 import pool_log
 import quick
 import settings
-import shine_files
 from gitcmd import git, tracked_changes
 from tell import say
 
 PURE_TIMEOUT_SECONDS = 1200  # 유니티 없는 시험 326번 중 가장 긴 것이 8분(2026-12-21)
-
-
-def heavy_limit(root: Path) -> heavy.Limit:
-    limit = heavy.Limit(settings.count(root, "heavy", "slots"), settings.count(root, "heavy", "threads"))
-    available = heavy.my_threads().bit_count()
-    if limit.slots * limit.threads > available:
-        raise settings.SettingError(f"무거운 시험 {limit.slots}개 × 스레드 {limit.threads}개가 이 컴퓨터의 스레드 {available}개보다 많음. "
-                                    'shine.config.json의 "heavy" 칸에서 slots나 threads를 줄일 것')
-    return limit
-
-
-def caller(args: argparse.Namespace) -> tuple[Path, Path, str]:
-    """부른 폴더, 기록을 둘 저장소, 줄에 보일 이름."""
-    cwd = Path.cwd()
-    root = Path(args.root).resolve() if args.root else shine_files.shared_root(cwd)
-    return cwd, root, args.who or git(cwd, "branch", "--show-current").stdout.strip() or cwd.name
-
-
-def cmd_heavy(args: argparse.Namespace) -> int:
-    if not args.run:
-        say("[실패] 돌릴 명령이 없음: crew.py heavy -- <명령>")
-        return 2
-    cwd, root, who = caller(args)
-    with heavy.seat(who, shlex.join(args.run), lambda: heavy_limit(root), say) as seat:
-        return seat.run(args.run, cwd)
 
 
 def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str, baked: bool = False) -> str | None:
@@ -68,7 +42,7 @@ def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str, baked: b
         return None
     if reason := changed():
         return reason
-    with heavy.seat(who, command, lambda: heavy_limit(root), say) as seat, tempfile.TemporaryFile() as out:
+    with heavy.seat(who, command, lambda: heavy.limit_of(root), say) as seat, tempfile.TemporaryFile() as out:
         if seat.waited:
             pool_log.record(root, "", who, pool_log.HEAVY_WAIT, seat.waited)
             # 기다리는 사이 같은 내용이 통과했거나 폴더가 바뀌었을 수 있다
@@ -94,7 +68,7 @@ def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str, baked: b
 
 def cmd_pure_test(args: argparse.Namespace) -> int:
     """지금 커밋으로 순수 시험을 돌리고 기록한다. 에디터·풀 자리를 쓰지 않는다."""
-    cwd, root, who = caller(args)
+    cwd, root, who = heavy.caller(args)
     sha = git(cwd, "rev-parse", "HEAD").stdout.strip()
     config = settings.batch(cwd, sha)
     if not config.get("quickTest"):

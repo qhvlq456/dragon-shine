@@ -1,4 +1,4 @@
-"""무거운 시험을 컴퓨터 전체에서 정한 개수만 돌린다(crew.py heavy). 표준 라이브러리만 사용.
+"""무거운 시험을 컴퓨터 전체에서 정한 개수만 돌린다(crew.py heavy = 맨 아래 cmd_heavy). 표준 라이브러리만 사용.
 
 온 순서대로 번호표를 뽑고, 빈 자리가 있으며 묶음의 PlayMode 시험이 없을 때 시작한다. 자리마다 쓰는 스레드가 달라 서로 겹치지 않는다. 번호표는 운영체제 잠금으로 쥐므로
 주인 프로세스가 죽으면 저절로 사라진다. 명령과 그 자식은 Windows 작업 개체(Job Object)에 묶어 스레드 수와 우선순위를
@@ -7,10 +7,12 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import ctypes
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import time
@@ -19,7 +21,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO, Callable, Iterator
 
+import settings
+import shine_files
+from gitcmd import git
 from shine_files import locked, try_lock
+from tell import say
 
 FOLDER_ENV = "DRAGON_SHINE_HEAVY_DIR"  # 시험에서 진짜 줄과 섞이지 않게 바꾸는 자리
 TICKET_ENV = "DRAGON_SHINE_HEAVY_TICKET"  # 이미 자리 안에서 부른 명령인지 아는 표시
@@ -256,3 +262,29 @@ else:
         finally:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(child.pid, signal.SIGKILL)
+
+
+def limit_of(root: Path) -> Limit:
+    """프로젝트 설정(heavy 칸)이 정한 개수. 이 컴퓨터의 스레드보다 많으면 SettingError."""
+    limit = Limit(settings.count(root, "heavy", "slots"), settings.count(root, "heavy", "threads"))
+    available = my_threads().bit_count()
+    if limit.slots * limit.threads > available:
+        raise settings.SettingError(f"무거운 시험 {limit.slots}개 × 스레드 {limit.threads}개가 이 컴퓨터의 스레드 {available}개보다 많음. "
+                                    'shine.config.json의 "heavy" 칸에서 slots나 threads를 줄일 것')
+    return limit
+
+
+def caller(args: argparse.Namespace) -> tuple[Path, Path, str]:
+    """부른 폴더, 기록을 둘 저장소, 줄에 보일 이름."""
+    cwd = Path.cwd()
+    root = Path(args.root).resolve() if args.root else shine_files.shared_root(cwd)
+    return cwd, root, args.who or git(cwd, "branch", "--show-current").stdout.strip() or cwd.name
+
+
+def cmd_heavy(args: argparse.Namespace) -> int:
+    if not args.run:
+        say("[실패] 돌릴 명령이 없음: crew.py heavy -- <명령>")
+        return 2
+    cwd, root, who = caller(args)
+    with seat(who, shlex.join(args.run), lambda: limit_of(root), say) as taken:
+        return taken.run(args.run, cwd)
