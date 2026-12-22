@@ -205,6 +205,14 @@ def feedback_stage(data: dict, name: str) -> str:
 
 
 # ---------- 분기로 단계 올리기 ----------
+DOC_ONLY = re.compile(r"^(docs/|[^/]+\.md$)")
+
+
+def only_docs(names: list[str]) -> bool:
+    """바뀐 파일이 모두 문서(docs/ 아래, 맨 위 .md)인가. 목록이 없는 병합 커밋은 문서만이 아니다."""
+    return bool(names) and all(DOC_ONLY.match(name) for name in names)
+
+
 class History:
     """통합 분기와 묶음 시험 기록을 한 번 읽어 두고, 커밋 하나의 단계를 답한다."""
 
@@ -215,8 +223,11 @@ class History:
         self.mentioned: dict[int, str] = {}
         if not self.base:
             return
-        for entry in git(root, "log", self.base, "--grep=현황판", "--format=%cs%x1f%B%x1e").stdout.split("\x1e"):
-            day, _, body = entry.strip().partition("\x1f")
+        for entry in git(root, "log", self.base, "--grep=현황판", "--name-only", "--format=%x1e%cs%x1f%B%x1d").stdout.split("\x1e"):
+            head, _, names = entry.partition("\x1d")
+            day, _, body = head.strip().partition("\x1f")
+            if only_docs(names.split()):
+                continue  # 결정·스펙 문서만 바꾼 커밋은 일이 들어간 것이 아니다(#199)
             for found in MENTION.finditer(body):
                 for number in re.findall(r"#(\d+)", found.group(1)):
                     self.mentioned[int(number)] = max(day, self.mentioned.get(int(number), ""))

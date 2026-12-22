@@ -233,6 +233,24 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(self.item(1)["step"], "합쳐짐", "분기 없이 다른 묶음에 섞여 들어간 일도")
         self.assertEqual(self.item(2)["step"], "할 일", "이름이 안 적힌 항목은 그대로")
 
+    def test_commit_that_only_changes_documents_does_not_merge_the_item(self) -> None:
+        self.ok("add", "화면", "창", "기사 칸을 위로")
+        git(self.root, "checkout", "-q", "mix")
+        (self.root / "docs" / "decisions").mkdir(parents=True, exist_ok=True)
+        (self.root / "docs" / "decisions" / "USER_DECISIONS.md").write_text("기사 칸 판정\n", encoding="utf-8")
+        (self.root / "NOTES.md").write_text("메모\n", encoding="utf-8")
+        self.commit("결정: 기사 칸 판정 기록\n\n현황판: #1")
+        git(self.root, "checkout", "-q", "main")
+        self.ok("sync", "--no-fetch")
+        self.assertEqual(self.item(1)["step"], "할 일", "결정 문서만 바꾼 커밋은 일이 들어간 것이 아니다(#199)")
+        git(self.root, "checkout", "-q", "mix")
+        (self.root / "Assets").mkdir(exist_ok=True)
+        (self.root / "Assets" / "Stat.cs").write_text("class Stat {}\n", encoding="utf-8")
+        self.commit("능력치 탭 윗줄을 올림\n\n현황판: #1")
+        git(self.root, "checkout", "-q", "main")
+        self.ok("sync", "--no-fetch")
+        self.assertEqual(self.item(1)["step"], "합쳐짐", "코드를 바꾼 커밋은 그대로 합쳐짐")
+
     def test_stale_lists_old_items_with_likely_commits(self) -> None:
         self.ok("add", "화면", "능력치 탭", "기사 칸을 위로", "--detail", "능력치 탭 윗줄 기사 칸")
         git(self.root, "checkout", "-q", "mix")
