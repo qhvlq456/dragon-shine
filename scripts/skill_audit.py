@@ -22,13 +22,15 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import hashlib
-import json
 import os
 import re
 import sys
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import settings  # noqa: E402
 
 DEFAULT_DIRS = (".agents/skills", ".claude/skills")
 OVERLAP_THRESHOLD = 0.34
@@ -74,15 +76,8 @@ def read_frontmatter(path: Path) -> tuple[str, str]:
     return clean(name), text
 
 
-CONFIG_CANDIDATES = ("shine.config.json", "docs/shine.config.json", "Docs/shine.config.json")
-
-
 def own_patterns(root: Path) -> list[str]:
-    for candidate in CONFIG_CANDIDATES:
-        path = root / candidate
-        if path.is_file():
-            return list(json.loads(path.read_text(encoding="utf-8")).get("ownSkills", []))
-    return []
+    return list(settings.read_file(root).get("ownSkills", []))
 
 
 def source_of(folder: Path, name: str, own: list[str]) -> str:

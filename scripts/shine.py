@@ -29,9 +29,9 @@ from typing import Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import board  # noqa: E402
+import settings  # noqa: E402
 from shine_files import locked, shared_root, write_json  # noqa: E402
 
-CONFIG_CANDIDATES = ("shine.config.json", "docs/shine.config.json", "Docs/shine.config.json")
 DEFAULT_CONFIG = {
     "project": "My Game",
     "roadmap": "docs/ROADMAP.md",
@@ -80,19 +80,13 @@ class Milestone:
 
 def find_root(start: Path) -> Path:
     for folder in (start, *start.parents):
-        if any((folder / c).is_file() for c in CONFIG_CANDIDATES) or (folder / ".git").exists():
+        if settings.config_file(folder) or (folder / ".git").exists():
             return folder
     return start
 
 
 def load_config(root: Path) -> dict:
-    config = dict(DEFAULT_CONFIG)
-    for candidate in CONFIG_CANDIDATES:
-        path = root / candidate
-        if path.is_file():
-            config.update(json.loads(path.read_text(encoding="utf-8")))
-            break
-    return config
+    return {**DEFAULT_CONFIG, **settings.read_file(root)}
 
 
 def parse_roadmap(body: str) -> tuple[list[Milestone], list[str]]:
@@ -357,7 +351,7 @@ def cmd_session(plan: Plan, args: argparse.Namespace) -> None:
 
 
 def cmd_init(root: Path, project: str) -> None:
-    config_path = root / CONFIG_CANDIDATES[0]
+    config_path = root / settings.CONFIG_CANDIDATES[0]
     if not config_path.is_file():
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config = dict(DEFAULT_CONFIG, project=project)
@@ -426,7 +420,7 @@ def main(argv: list[str]) -> int:
     elif args.command == "log":
         cmd_log(plan, args.text)
     elif args.command == "board":
-        return board.run(args, root, CONFIG_CANDIDATES, plan.config, {m.id: m.doc for m in plan.milestones})
+        return board.run(args, root, plan.config, {m.id: m.doc for m in plan.milestones})
     elif args.command == "session":
         cmd_session(plan, args)
     return 0

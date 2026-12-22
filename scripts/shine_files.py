@@ -15,6 +15,7 @@ from typing import Callable, Iterator
 from gitcmd import git
 
 LOCK_WAIT_SECONDS = 30
+BOARD_FILE = ".shine/board.json"  # 현황판 자료(board.py가 쓰고, settings.py가 통합 분기 이름을 읽는다)
 RETRY_SECONDS = 0.05
 
 
@@ -66,6 +67,11 @@ def hold(path: Path, wait: float = 0) -> Iterator[bool]:
         yield mine
     finally:
         os.close(handle)
+
+
+def read_json(path: Path) -> dict | None:
+    """JSON 파일 내용. 파일이 없으면 None."""
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
 def write_json(path: Path, data: dict) -> None:

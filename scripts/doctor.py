@@ -18,9 +18,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import settings  # noqa: E402
+
 MIN_PYTHON = (3, 9)
 SKILL_ROOT = Path(__file__).resolve().parent.parent
-CONFIG_CANDIDATES = ("shine.config.json", "docs/shine.config.json", "Docs/shine.config.json")
 REQUIRED_FILES = (
     "SKILL.md",
     "scripts/shine.py",
@@ -93,7 +95,7 @@ def check_skill_files(report: Report) -> None:
 
 
 def check_project(report: Report, root: Path) -> None:
-    config_path = next((root / c for c in CONFIG_CANDIDATES if (root / c).is_file()), None)
+    config_path = settings.config_file(root)
     if config_path is None:
         report.warn(
             f"프로젝트 설정 없음({root})",
@@ -164,9 +166,14 @@ def check_pane_copies(report: Report, mods: Path | None = None) -> None:
         report.ok(f"패널 설치본 {len(installed)}개 모두 원본 연결")
 
 
+def user_settings_text() -> str:
+    """사용자 설정(~/.claude/settings.json)의 글. 없으면 빈 글."""
+    path = Path.home() / ".claude" / "settings.json"
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
 def check_language_guard(report: Report) -> None:
-    settings = Path.home() / ".claude" / "settings.json"
-    text = settings.read_text(encoding="utf-8") if settings.is_file() else ""
+    text = user_settings_text()
     if "language_guard.py" in text:
         report.ok("언어 지킴이 훅 설치됨(~/.claude/settings.json)")
         return
@@ -175,8 +182,7 @@ def check_language_guard(report: Report) -> None:
 
 
 def check_process_guard(report: Report) -> None:
-    settings = Path.home() / ".claude" / "settings.json"
-    text = settings.read_text(encoding="utf-8") if settings.is_file() else ""
+    text = user_settings_text()
     if "process_guard.py" in text:
         report.ok("프로세스 지킴이 훅 설치됨(~/.claude/settings.json)")
         return

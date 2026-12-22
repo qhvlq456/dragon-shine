@@ -17,14 +17,14 @@ from typing import Iterator
 
 import batch
 import board_html
+import settings
 from gitcmd import git
-from shine_files import locked, shared_root, write_json
+from shine_files import BOARD_FILE, locked, read_json, shared_root, write_json
 
 STEPS = ("할 일", "만드는 중", "시험 통과", "합쳐짐", "끝남")
 TODO, MAKING, TESTED, MERGED, DONE = STEPS
 STAGE_STEPS = ("만드는 중", "합치는 중", "시험 중", "피드백 받는 중", "끝남")
 TITLE_MAX = 60
-BOARD_FILE = ".shine/board.json"
 LOG_FILE = ".shine/board-log.jsonl"
 DEFAULT_STAGES_HEADING = "중간 단계"
 FEEDBACK_HERE = "지금"
@@ -78,8 +78,8 @@ def parse_stages(body: str, heading: str) -> list[dict]:
 class Project:
     """설정과 문서를 통합 분기에서 먼저 읽는다. 본체 폴더의 문서는 main 분기라 늦다."""
 
-    def __init__(self, root: Path, config_names: tuple[str, ...], fallback: dict) -> None:
-        self.root, self.config_names, self.fallback = root, config_names, fallback
+    def __init__(self, root: Path, fallback: dict) -> None:
+        self.root, self.fallback = root, fallback
 
     def read(self, path: str, integrate: str) -> str:
         for ref in (f"origin/{integrate}", integrate) if integrate else ():
@@ -90,11 +90,8 @@ class Project:
         return file.read_text(encoding="utf-8") if file.is_file() else ""
 
     def config(self, integrate: str) -> dict:
-        for name in self.config_names:
-            body = self.read(name, integrate)
-            if body:
-                return json.loads(body)
-        return self.fallback
+        where, config = settings.first(lambda name: self.read(name, integrate))
+        return config if where else self.fallback
 
     def refresh(self, data: dict) -> list[str]:
         """대분류·담당·중간 단계를 문서에서 다시 읽어 자료에 옮긴다. 어긋난 것을 글로 돌려준다."""
@@ -131,8 +128,7 @@ def empty() -> dict:
 
 
 def read(root: Path) -> dict | None:
-    path = root / BOARD_FILE
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    return read_json(root / BOARD_FILE)
 
 
 class Edit:
@@ -270,7 +266,6 @@ def sync(project: Project, fetch: bool = True) -> list[str]:
     lines = []
     with editing(root, "sync") as edit:
         data = edit.data
-        import settings  # settings가 board를 읽는다: 서로 부르므로 여기서
         now = settings.integrate(root, data["integrate"])
         if now and now != data["integrate"]:
             edit.log(f"통합 분기 바뀜: {data['integrate']} → {now}", None)
@@ -599,8 +594,8 @@ def refresh_html(project: Project) -> None:
         board_html.write(project.root, data)
 
 
-def run(args: argparse.Namespace, root: Path, config_names: tuple[str, ...], config: dict, docs: dict[str, str]) -> int:
-    project = Project(shared_root(root), config_names, config)
+def run(args: argparse.Namespace, root: Path, config: dict, docs: dict[str, str]) -> int:
+    project = Project(shared_root(root), config)
     try:
         if args.action == "start":
             return cmd_start(project, args, docs)
