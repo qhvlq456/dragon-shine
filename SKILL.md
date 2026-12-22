@@ -1,20 +1,21 @@
 ---
 name: dragon-shine-planning
-description: 유니티 게임 계획·진행 관리 모드(어느 AI든). 마일스톤 로드맵, Phase 계획, 항목 상태(⬜/🟡/✅)와 이유, 계획 변경, 자식 세션 현황을 문서로 관리하고 패널·shine.py show로 보여 준다. "다음 뭐 해?", "이어서", "계획 세워", "로드맵", "이건 나중에", 자식 세션 보고, "메인이 지휘해", "스킬 만들어줘·정리해줘"에 사용. 코드는 쓰지 않는다. 구현은 이어서 설정의 `implementSkill`(기본 dragon-shine-sdd-tdd)로 넘긴다.
+description: 유니티 게임 계획·진행 관리 모드(어느 AI든). 마일스톤 로드맵, Phase 계획, 항목 상태(⬜/🟡/✅)와 이유, 계획 변경, 자식 세션 현황을 문서로 관리하고 현황판(html)·shine.py show로 보여 준다. "다음 뭐 해?", "이어서", "계획 세워", "로드맵", "이건 나중에", 자식 세션 보고, "메인이 지휘해", "스킬 만들어줘·정리해줘"에 사용. 코드는 쓰지 않는다. 구현은 이어서 설정의 `implementSkill`(기본 dragon-shine-sdd-tdd)로 넘긴다.
 ---
 
 # dragon-shine-planning — 계획 + 진행 관리
 
 > **알아서 진행:** 부르면 묻지 말고 추천안으로 끝까지 한다. 끝에 추천·제안을 고르게 한다. 돈·삭제·게임 방향처럼 되돌리기 어려운 것만 먼저 묻는다(`references/auto-run.md`).
 
-**목적: 사용자가 언제든 상황을 보고 대처하게 한다.** 끝난 것·남은 것·지금 하는 일과 이유·막힌 것을 문서에 남기고 패널·스크립트로 보여 준다. 프로젝트 이름·경로는 `shine.config.json` 하나에만 있다. 처음이면 `SETUP.md`.
+**목적: 사용자가 언제든 상황을 보고 대처하게 한다.** 끝난 것·남은 것·지금 하는 일과 이유·막힌 것을 문서에 남기고 현황판(html)·스크립트로 보여 준다. 프로젝트 이름·경로는 `shine.config.json` 하나에만 있다. 처음이면 `SETUP.md`.
 
 ## 구성
 | 파일 | 언제 읽나 |
 |---|---|
-| `scripts/shine.py` | `show`·`check`·`now`·`log`·`session`·`board`·`init`. 표준 라이브러리만 |
+| `scripts/shine.py` | `show`·`check`·`now`·`log`·`session`·`board`(현황판, `board html`이 사용자에게 보이는 기본 화면)·`init`. 표준 라이브러리만 |
 | `scripts/doctor.py`, `SETUP.md` | 세션 첫 시작, 환경 점검 |
-| `scripts/crew.py` | 세션 운영(이름 검사·에디터 풀·무거운 시험 차례·워크트리) |
+| `scripts/crew.py` | 세션 운영(이름 검사·에디터 풀 `pool`·순수 시험 `pure-test`·무거운 시험 차례 `heavy`·워크트리·정리 `tidy`) |
+| `scripts/*.py`(그 밖) | 각 파일 맨 위 주석이 쓰임의 원본. 설정 읽기는 `settings.py`, git 부르기는 `gitcmd.py` 한 곳 |
 | `scripts/effect.py` | 일하는 방식을 바꾼 효과 재기(자리 시간·토큰·합쳐진 커밋) |
 | `references/auto-run.md` | 우리 스킬 공통: 알아서 진행, 추천·제안 고르기 |
 | `references/milestone-close.md` | 마일스톤이 main에 들어간 직후 정리 체크리스트(git·세션·찌꺼기·로그·기억·환경 측정) |
@@ -24,7 +25,11 @@ description: 유니티 게임 계획·진행 관리 모드(어느 AI든). 마일
 | `references/command-center.md` | 일을 나눌 때(3장), 자식 세션을 만들고 닫고 비울 때(5·6장) |
 | `references/skill-planning.md`, `skill-anatomy.md`, `skill-decisions.md`, `ai-dev-method.md` | 스킬 추가·정리·고치기 |
 | `references/agents.md`, `make-it-yours.md` | AI별 사용법, 다른 프로젝트로 옮기기 |
-| `pane/`, `guard/` | Claude Code 패널, 언어 지킴이·프로세스 지킴이 훅(SETUP.md 7·8장) |
+| `lean/` | `dragon-shine-lean` 스킬(토큰 아끼기·세션 사이 메시지 규칙) |
+| `skills/` | 나머지 `dragon-shine-*` 스킬(한 폴더에 하나, 목록은 `USAGE.md` 1장) |
+| `tools/` | 설치 도구(`install.py`: 스킬 폴더에 링크 걸기) |
+| `guard/` | 언어·프로세스·긴 결과 지킴이 훅(SETUP.md 7~9장) |
+| `pane/` | 선택: Claude Code 채팅 옆 패널(SETUP.md 3장). 기본 화면은 html 현황판 |
 
 `shine.py`는 `python <스킬 폴더>/scripts/shine.py`의 줄임이다.
 

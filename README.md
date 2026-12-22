@@ -21,10 +21,10 @@ python dragon-shine/scripts/shine.py init --project "게임 이름"
 
 ## 더 보기
 - 환경과 문제 해결 [SETUP.md](SETUP.md) · AI별 사용법 [agents.md](references/agents.md) · 설정 [make-it-yours.md](references/make-it-yours.md)
-- `pane/` Claude Code 패널, `guard/` 사용자 언어 지킴이 훅(선택 설치)
+- 진행 상황은 html 현황판(`shine.py board html`)으로 본다. `pane/`은 선택 기능인 Claude Code 패널, `guard/`는 언어·프로세스·긴 결과 지킴이 훅(선택 설치)
 
 ## 고칠 때
 - `python -m unittest discover -s tests`가 통과해야 한다. 새 스킬은 [skill-planning.md](references/skill-planning.md)를 따른다.
-- 문서 형식(⬜/🟡/✅, `— 왜:`, `완료 조건:`)을 바꾸면 `scripts/shine.py`와 `pane/hooks/register.tsx`를 함께 고친다.
+- 문서 형식(⬜/🟡/✅, `— 왜:`, `완료 조건:`)을 바꾸면 `scripts/shine.py`를 고치고, 선택 기능인 패널(`pane/hooks/register.tsx`)도 같은 형식을 읽으므로 함께 고친다.
 - 출처: 자체 제작. 방식은 pstack(MIT)·gstack·msw-planning을 참고했고 원문은 복사하지 않았다.
 - 라이선스: [MIT](LICENSE)

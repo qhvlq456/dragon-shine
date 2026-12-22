@@ -108,7 +108,7 @@ def build_parser() -> argparse.ArgumentParser:
     pool.add_argument("--minutes", type=int, help="keep: 지금부터 몇 분 더 쓸지")
     pool.add_argument("--why", help="keep: 무엇을 하는지(pool show에 보임)")
     pool.add_argument("--root", required=True)
-    pool.add_argument("--slots", help="앞에서부터 잡음(기본 설정 editors.pool만큼). 저장소 폴더(main)는 패널 원본이라 기본에서 뺌(2026-12-13), 메인 세션만 --slots main으로 씀")
+    pool.add_argument("--slots", help="앞에서부터 잡음(기본 설정 editors.pool만큼). 저장소 폴더(main)는 현황판 원본이라 기본에서 뺌(2026-12-13), 메인 세션만 --slots main으로 씀")
     pool.add_argument("--who")
     pool.add_argument("--first", action="store_true", help="대기 줄 맨 앞에 선다(사용자 확인 같은 급한 일, 메인 세션만)")
     pool.add_argument("--filter", default="", help="submit: 내 분기가 책임지는 시험 이름(쉼표로 여러 개). 실패가 누구 것인지 가리는 데 쓴다. 전체 EditMode는 늘 돈다")

@@ -60,11 +60,9 @@ SKILL.md의 "흐름" 표가 가리키는 절차 원문. 해당 흐름일 때만 
 - 이 스킬은 자기 저장소에서 커밋한다. 프로젝트 저장소에는 링크만 있고 커밋하지 않는다.
 - **저장소는 공개다.** 커밋하는 순간 누구나 본다. 개인 정보·비밀키·비공개 프로젝트 이름과 내용은 문서·커밋 메시지에 적지 않는다(`tests/test_public_safe.py`가 파일을 검사).
 - 고친 뒤 `python -m unittest discover -s tests`(스킬 폴더에서)가 통과해야 한다.
-- 형식(상태 표기·`— 왜:`·`완료 조건:`·로드맵 표)을 바꾸면 `scripts/shine.py`와 `pane/hooks/register.tsx`를 함께 고치고, 테스트(`tests/test_shine.py`)에 새 형식의 경우를 추가한다.
-- 패널은 `claude plugin validate`, `claude plugin test pane`, 타입 검사(`tsc -p <설치된 모드 폴더>`)를 통과해야 한다.
+- 형식(상태 표기·`— 왜:`·`완료 조건:`·로드맵 표)을 바꾸면 `scripts/shine.py`를 고치고 테스트(`tests/test_shine.py`)에 새 형식의 경우를 추가한다. 선택 기능인 패널(`pane/hooks/register.tsx`)도 같은 형식을 읽으므로 함께 고친다.
+- (선택 기능) 패널을 고쳤으면 `claude plugin validate`, `claude plugin test pane`, 타입 검사(`tsc -p <설치된 모드 폴더>`)를 통과해야 한다.
 
 ### 구성 세부
-- `pane/`: Claude Code 패널 모드. 탭(M1~Mn·나중에 할 일)을 눌러 전환. 진행 중 마일스톤은 개발 현황판(대·중·소 분류), 나머지는 문서의 Phase를 보인다. Phase 제목을 누르면 펼치고 접기(진행 중 Phase만 기본 펼침, 완료된 Phase도 눌러서 무엇을 했는지 봄), 마일스톤 문서의 "결정 기록"과 최근 변화의 지난 기록(최대 200개, 처음 5개만 보임)도 눌러서 펼침.
-- `scripts/crew.py`: 이름 검사(`name-check`), 에디터 풀(`pool`)과 무거운 시험 차례(`heavy`), 워크트리 표(`tidy`), 세션을 닫기 전 점검과 워크트리 이름 바꾸기(`worktree check/rename`). 지휘 문서 6장. 이 파일은 명령줄 입구이고 일은 옆 파일이 한다: `worktree.py`·`tidy.py`, 풀 명령 `pool_take.py`·`pool_test.py`·`pool_submit.py`·`pool_show.py`(자리 하나 `pool_slots.py`, 임대 `lease.py`, 잠금·줄 파일 `lock_file.py`·`pool_files.py`), 묶음 `batch.py`, 에디터 부르기 `unity_editor.py`, 유니티 없는 시험 `pure_test.py`·`heavy.py`. 함께 쓰는 git 부르기는 `gitcmd.py`, 화면·패널 알림은 `tell.py`.
-- `guard/`: 언어 지킴이 훅(사용자 언어 강제): 요청마다 규칙 주입, 도구 호출마다 영어 문장 경고, 턴 끝에 차단. 설치 `python guard/install.py`.
-- `references/templates/`: `init`이 쓰는 로드맵·M1 뼈대.
+- 각 `scripts/*.py`·`guard/*.py` **맨 위 주석이 원본**이다(무엇을 하고 누가 부르나). 여기에 다시 적지 않는다. 명령줄 입구는 `shine.py`(계획·현황판)와 `crew.py`(세션 운영) 둘이고, 설정 읽기는 `settings.py`, git 부르기는 `gitcmd.py` 한 곳이다.
+- `pane/`은 선택 기능인 Claude Code 패널, `references/templates/`는 `init`이 쓰는 로드맵·M1 뼈대다.

@@ -31,6 +31,8 @@
 증상: `UnicodeEncodeError: 'cp949'` 같은 오류, 이모지가 `?`로 나옴.
 
 ## 3. 선택 프로그램 (없어도 shine.py는 동작)
+사용자에게 보이는 기본 화면은 html 현황판(`shine.py board html`, 브라우저만 있으면 됨)이다. 아래는 **선택 기능인 패널**을 쓸 때만 필요하다.
+
 | 프로그램 | 쓰는 곳 |
 |---|---|
 | Claude Code(`claude`) | 채팅 옆 패널(`pane/`) 올리기·검사(`claude plugin validate`) |
@@ -53,7 +55,8 @@ git clone https://github.com/qhvlq456/dragon-shine.git dragon-shine
 ## 6. 문제 해결 순서
 1. `doctor.py` 결과의 `[실패]` 줄부터 위에서 아래로 고친다.
 2. `shine.py check`가 실패하면 출력된 `파일:줄`을 열어 고친다(이유 없는 항목, 잘못된 표기 등).
-3. 패널이 안 뜨면: `/shine` 입력 → 그래도 없으면 Claude Code 기록에서 `dragon-shine-planning-pane` 오류 줄을 찾는다.
+3. 현황판(html)이 옛 내용이면 브라우저를 새로 고치고, 그래도 다르면 `shine.py board sync` 뒤 `shine.py board html`.
+4. (선택 기능) 패널이 안 뜨면: `/shine` 입력 → 그래도 없으면 Claude Code 기록에서 `dragon-shine-planning-pane` 오류 줄을 찾는다.
 
 ## 7. 언어 지킴이 (Claude Code, 권장)
 규칙 문서에 "한국어로만"이라고 적어도, 도구 호출 사이의 짧은 진행 안내가 영어로 샐 수 있다(2026-12-09, 한 세션에서 영어 문장 181개 측정). 글 대신 훅으로 막는다.
@@ -79,3 +82,13 @@ python <이 폴더>\guard\process_guard.py clean              # 안 쓰는 bash�
 - 턴이 끝날 때(Stop, 10분에 한 번) 안 쓰는 `tail -f /dev/null`(10분 넘음)과 부모 없는 Claude bash(2시간 넘고 자식 없음)를 종료한다. 살아 있는 세션이 부모인 bash와 다른 프로그램은 건드리지 않는다.
 - 콘솔 창 호스트(conhost)는 주인인 bash·tail이 끝나면 함께 사라진다. 직접 죽이면 붙어 있는 다른 프로그램까지 꺼질 수 있어 훅이 자동으로 종료하지 않는다.
 - 잠시 끄기: 환경변수 `PROCESS_GUARD_OFF=1`.
+- CPU가 높을 때 남기는 기록(`process_guard.py cpu`)에 프로젝트가 쓰는 프로그램 수를 더 세려면 프로젝트 설정 `guard.counted`에 적는다(`references/make-it-yours.md`).
+
+## 9. 긴 결과 지킴이 (Claude Code, 권장)
+1만 글자 넘는 명령 결과가 하루 107번 나왔고, 그 뒤 모든 요청이 그 글을 다시 읽어 토큰이 샜다(2026-12-21). 결과가 3천 자를 넘으면 다음부터 `| tail`·`grep`으로 줄이라고 한 줄로 알린다(막지는 않는다).
+- 넣기: `~/.claude/settings.json`의 `hooks.PostToolUse`에 아래 한 덩어리를 더한다(다른 훅은 그대로 둔다).
+```json
+{ "matcher": "Bash|PowerShell", "hooks": [ { "type": "command", "command": "python \"<이 폴더>/guard/long_result_guard.py\"" } ] }
+```
+- 확인: `python <이 폴더>/scripts/doctor.py`가 "긴 결과 지킴이 훅 설치됨"을 보인다. 빼기: 그 덩어리를 지운다.
+- 잠시 끄기: 환경변수 `LONG_RESULT_GUARD_OFF=1`. 한도(3천 자)는 `guard/long_result_guard.py`의 `LIMIT`.

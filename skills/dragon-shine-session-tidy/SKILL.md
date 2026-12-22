@@ -14,7 +14,7 @@ description: 쌓인 것을 정리한다. 자식 세션·워크트리·분기·�
 - **마일스톤이 main에 들어간 직후:** 네 갈래 전부(planning `references/milestone-close.md` 1장).
 - 신호의 한도는 프로젝트 `shine.config.json`에만 둔다. 없으면 그 신호 줄은 나오지 않는다.
   ```json
-  "tidy": { "decisions": "docs/decisions/USER_DECISIONS.md", "decisionsMaxLines": 200, "reports": "docs/qa", "reportsMax": 5 }
+  "tidy": { "decisions": "<프로젝트의 결정 기록 문서>", "decisionsMaxLines": 200, "reports": "docs/qa", "reportsMax": 5 }
   ```
   워크트리 한도는 따로 적지 않는다: 본체 1 + 대장 표(`board.leads`)의 대장 수 + 통합(`batch.integrate`) 1 + 풀(`editors.pool`).
 
@@ -91,5 +91,5 @@ description: 쌓인 것을 정리한다. 자식 세션·워크트리·분기·�
 - 사용자 허락 없는 원격 분기 삭제·대량 삭제, 남의 에디터 강제 종료, 변경이 남은 세션 보관.
 
 ## 8. 보고
-- 패널: `shine.py session`(바뀐 것)·`shine.py log "정리: …"`.
+- 현황판: `shine.py session`(바뀐 것)·`shine.py log "정리: …"`.
 - 사용자에게 3~5줄: 세션(보관·합침·남은 수, 열린 에디터 수), 워크트리·로컬·원격 분기의 지운 수와 남은 수, 문서(몇 줄 → 몇 줄), 태그 이름, 허락이 필요한 남은 목록. 되살리기는 앱의 보관함·휴지통에서.
