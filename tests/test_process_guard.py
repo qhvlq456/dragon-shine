@@ -16,6 +16,35 @@ def process(id_, parent, name, age, command=""):
     return {"id": id_, "parent": parent, "name": name, "age": age, "command": command}
 
 
+class CountedTests(unittest.TestCase):
+    """CPU가 높을 때 수를 세는 프로그램: 공용은 여기, 프로젝트마다 다른 것은 그 프로젝트 설정에서."""
+
+    def counted(self, config_text, where="docs/shine.config.json"):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        if config_text is not None:
+            (root / where).parent.mkdir(parents=True, exist_ok=True)
+            (root / where).write_text(config_text, encoding="utf-8")
+        deep = root / "Assets" / "Scripts"
+        deep.mkdir(parents=True)
+        return process_guard.project_counted(deep)
+
+    def test_no_personal_program_names_in_the_guard(self):
+        self.assertEqual([name for name, _ in process_guard.COUNTED],
+                         ["unity_mcp", "unity_editor", "import_worker", "claude_code", "dotnet", "python"])
+
+    def test_project_config_adds_what_to_count(self):
+        counted = self.counted('{"guard": {"counted": {"tool_host": {"names": ["Host.exe", "py.exe"], "command": "my-tool"}}}}')
+        processes = [process(1, 0, "host.exe", 1, "host my-tool --serve"), process(2, 0, "py.exe", 1, "py other"),
+                     process(3, 0, "else.exe", 1, "my-tool"), process(4, 0, "py.exe", 1, None)]
+        self.assertEqual(process_guard.count_text(processes, counted), "tool_host=1")
+
+    def test_missing_or_broken_config_counts_nothing_more(self):
+        for text in (None, "{}", "{ 깨짐", '{"guard": {"counted": ["a"]}}', '{"guard": {"counted": {"a": "b"}}}', '{"guard": 3}'):
+            self.assertEqual(self.counted(text), (), text)
+
+
 class CheckTests(unittest.TestCase):
     def test_blocks_endless_wait(self):
         for command in ("read -t 5 < <(tail -f /dev/null)", "tail -f /dev/null", "ls; tail -F /dev/null",

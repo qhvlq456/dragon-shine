@@ -43,15 +43,35 @@ CPU_QUERY = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
              "$p=Get-CimInstance Win32_PerfFormattedData_PerfProc_Process|Where-Object{$_.Name -notin '_Total','Idle'}|"
              "Sort-Object PercentProcessorTime -Descending|Select-Object -First %d|ForEach-Object{\"$($_.Name)=$($_.PercentProcessorTime)\"};"
              "ConvertTo-Json -Compress @{total=$t;top=@($p)}" % CPU_TOP)
-MCP_HOSTS = {"uvx.exe", "uv.exe", "python.exe", "aseprite-live-mcp.exe"}
 # 세션마다 늘어나는 것들(셸 명령 글자에 걸리지 않게 프로그램 이름까지 본다). 수가 기록에 남으면 원인을 바로 안다.
 COUNTED = (("unity_mcp", lambda p: p["name"].lower() == "unity.exe" and " mcp" in (p.get("command") or "")),
-           ("aseprite_mcp", lambda p: p["name"].lower() in MCP_HOSTS and "aseprite-live-mcp" in (p.get("command") or "")),
            ("unity_editor", lambda p: p["name"] == "Unity.exe" and "AssetImportWorker" not in (p.get("command") or "")),
            ("import_worker", lambda p: p["name"] == "Unity.exe" and "AssetImportWorker" in (p.get("command") or "")),
            ("claude_code", lambda p: p["name"].lower() == "claude.exe" and "claude-code" in (p.get("command") or "")),
            ("dotnet", lambda p: p["name"].lower() == "dotnet.exe"),
            ("python", lambda p: p["name"].lower() == "python.exe"))
+# 프로젝트마다 다른 프로그램은 여기 적지 않고 그 프로젝트 설정의 "guard": {"counted": {...}}에서 읽는다(SETUP.md 8장).
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+
+
+def project_counted(cwd: Path) -> tuple:
+    """프로젝트 설정이 더 세라고 한 프로그램. 형식: {"이름": {"names": ["실행 파일"], "command": "명령줄에 든 글자"}}.
+    설정이 없거나 읽지 못하면 빈 목록(기록만 줄고, 막는 일에는 쓰이지 않는다)."""
+    try:
+        if str(SCRIPTS) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS))
+        import settings
+        folder = next((f for f in (cwd, *cwd.parents) if settings.config_file(f)), None)
+        wanted = (settings.read_file(folder).get("guard") or {}).get("counted") or {} if folder else {}
+        return tuple((str(name), counted_test(rule)) for name, rule in wanted.items() if isinstance(rule, dict))
+    except (ImportError, OSError, ValueError, AttributeError, TypeError):
+        return ()
+
+
+def counted_test(rule: dict):
+    names = {str(name).lower() for name in rule.get("names") or []}
+    word = str(rule.get("command") or "")
+    return lambda p: (not names or p["name"].lower() in names) and word in (p.get("command") or "")
 
 
 def to_native(path: str, cwd: str) -> Path:
@@ -157,12 +177,16 @@ def record_cpu(processes: list) -> None:
         return
     if int(load.get("total") or 0) < CPU_HIGH_PERCENT:
         return
-    counts = " ".join(f"{name}={sum(1 for p in processes if test(p))}" for name, test in COUNTED)
+    counts = count_text(processes, (*COUNTED, *project_counted(Path.cwd())))
     fresh = not CPU_LOG.is_file()
     with CPU_LOG.open("a", encoding="utf-8") as log:
         if fresh:
             log.write("time,total,top,counts\n")
         log.write(f"{time.strftime('%Y-%m-%d %H:%M')},{load['total']},{' '.join(load.get('top') or [])},{counts}\n")
+
+
+def count_text(processes: list, counted: tuple) -> str:
+    return " ".join(f"{name}={sum(1 for p in processes if test(p))}" for name, test in counted)
 
 
 def show_cpu() -> int:
