@@ -53,12 +53,13 @@ SCRIPT = (
 )
 
 
-def plan_of(root: Path):
+def plan_of(root: Path) -> tuple[object | None, str]:
+    """계획과, 못 읽었으면 그 이유. 계획을 못 읽어도 현황판은 보이되 이유는 숨기지 않는다."""
     try:
         shine = sys.modules.get("shine") or importlib.import_module("shine")
-        return shine.load_plan(root)
-    except Exception:  # 계획을 못 읽어도 현황판은 보인다
-        return None
+        return shine.load_plan(root), ""
+    except Exception as error:  # 로드맵·설정이 어떻게 깨졌든 현황판은 그린다
+        return None, f"{type(error).__name__}: {error}"
 
 
 def phase_html(phase) -> str:
@@ -130,7 +131,7 @@ def board_html(data: dict) -> str:
     return "".join(out)
 
 
-def render(data: dict, now: str = "", plan=None) -> str:
+def render(data: dict, now: str = "", plan=None, plan_error: str = "") -> str:
     out = [
         f"<!doctype html><meta charset=utf-8><title>현황판 — {html.escape(data.get('milestone') or '')}</title><style>{STYLE}</style>",
         f"<h1>{html.escape(getattr(plan, 'config', {}).get('name', '') if plan else '')} 진행 현황</h1>",
@@ -139,6 +140,8 @@ def render(data: dict, now: str = "", plan=None) -> str:
     if now:
         out.append(f"<p><b>지금 할 일:</b> {html.escape(now)}</p>")
     out.append(roadmap_html(plan, data, board_html(data)))
+    if plan_error:
+        out.append(f'<div class="blk">계획 읽기 실패: {html.escape(plan_error)}</div>')
     return "\n".join(out)
 
 
@@ -153,5 +156,6 @@ def now_text(root: Path) -> str:
 def write(root: Path, data: dict, out: Path | None = None) -> Path:
     path = out or root / ".shine" / "board.html"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render(data, now_text(root), plan_of(root)), encoding="utf-8")
+    plan, plan_error = plan_of(root)
+    path.write_text(render(data, now_text(root), plan, plan_error), encoding="utf-8")
     return path

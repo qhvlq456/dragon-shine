@@ -35,6 +35,16 @@ class BoardHtmlTest(unittest.TestCase):
             path = board_html.write(Path(root), DATA)
             self.assertEqual(Path(root) / ".shine" / "board.html", path)
             self.assertTrue(path.read_text(encoding="utf-8").startswith("<!doctype html>"))
+            self.assertNotIn("계획 읽기 실패", path.read_text(encoding="utf-8"))
+
+    def test_unreadable_plan_still_draws_the_board_and_says_why(self):
+        """2026-12-22: 계획을 못 읽은 이유를 삼켜, 로드맵이 왜 안 보이는지 알 수 없었다."""
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "shine.config.json").write_text("{ <깨진 설정>", encoding="utf-8")
+            page = board_html.write(Path(root), DATA).read_text(encoding="utf-8")
+        self.assertIn("계획 읽기 실패: JSONDecodeError", page)
+        self.assertNotIn("<깨진", page, "이유는 html로 풀리지 않게 적는다")
+        self.assertIn(DATA["items"][1]["title"], page)
 
 
 if __name__ == "__main__":
