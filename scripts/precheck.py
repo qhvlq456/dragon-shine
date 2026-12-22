@@ -1,5 +1,5 @@
 """pool submit 사전 점검: 걸리면 시험을 시작하지 않고 한 줄 이유로 끝낸다.
-(2026-12-21 측정: 굽기 빼고 올림 → 8개 실패, balance.xlsx가 통합 분기와 겹쳐 시험 전에 반려)"""
+(2026-12-21 측정: 굽기 빼고 올림 → 8개 실패, 밸런스 엑셀이 통합 분기와 겹쳐 시험 전에 반려)"""
 from __future__ import annotations
 
 import fnmatch

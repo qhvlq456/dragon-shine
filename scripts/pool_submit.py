@@ -155,7 +155,7 @@ def submit(root: Path, args: argparse.Namespace) -> int:
         # 올린 분기의 설정은 옛 통합 분기 이름일 수 있다: 지금 있는 통합 분기로 고른다(settings.integrate)
         base = f"origin/{settings.integrate(root, config['integrate'])}"
         # 묶음은 통합 분기 위에서 돈다: 시험 직전 코드(beforeTests)·생성물 규칙은 올린 분기가 아니라 통합 분기의 설정을 쓴다.
-        # (올린 분기가 옛 설정이면 beforeTests가 안 돌아 낡은 UiTheme 자산으로 시험이 깨졌다 2026-12-19)
+        # (올린 분기가 옛 설정이면 beforeTests가 안 돌아 낡은 생성 자산으로 시험이 깨졌다 2026-12-19)
         try:
             done = wait_result(root, args, sha, base, settings.batch(cwd, base) or config)
         except pool_health.Stalled as stalled:
