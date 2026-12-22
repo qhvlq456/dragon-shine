@@ -50,7 +50,7 @@ class IntegrateNameTests(unittest.TestCase):
         path = self.repo / board.BOARD_FILE
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({**board.empty(), "integrate": "gone"}), encoding="utf-8")
-        lines = board.sync(board.Project(self.repo, settings.CONFIG_CANDIDATES, {}), fetch=False)
+        lines = board.sync(board.Project(self.repo, {}), fetch=False)
         self.assertEqual(board.read(self.repo)["integrate"], "new")
         self.assertTrue(any("new로 고침" in line for line in lines), lines)
 
