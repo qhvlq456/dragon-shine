@@ -29,6 +29,28 @@ class GuardHooks(unittest.TestCase):
         self.assertIn("통과", self.check('{"command": "python C:/x/guard/language_guard.py check --lang ko"}'))
         self.assertIn("경고", self.check("{}"))
 
+    def check_long(self, user_text, project_text=None):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        for folder, text in ((home, user_text), (home / "project", project_text)):
+            if text is not None:
+                (folder / ".claude").mkdir(parents=True)
+                (folder / ".claude" / "settings.json").write_text(text, encoding="utf-8")
+        report = doctor.Report()
+        with mock.patch.object(doctor.Path, "home", return_value=home), contextlib.redirect_stdout(io.StringIO()) as out:
+            doctor.check_long_result_guard(report, home / "project")
+        return out.getvalue(), report.failed
+
+    def test_long_result_guard_is_found_in_user_or_project_settings(self):
+        hook = '{"hooks": {"PostToolUse": [{"command": "python C:/x/guard/long_result_guard.py"}]}}'
+        self.assertIn("통과", self.check_long(hook)[0])
+        self.assertIn("프로젝트", self.check_long("{}", hook)[0])
+        missing, failed = self.check_long("{}", "{}")
+        self.assertIn("경고", missing)
+        self.assertIn("9장", missing)
+        self.assertEqual(failed, 0, "없어도 실패는 아님(권장)")
+        self.assertIn("경고", self.check_long(None)[0], "설정 파일이 없어도 죽지 않음")
+
 
 class PaneCopies(unittest.TestCase):
     def setUp(self):

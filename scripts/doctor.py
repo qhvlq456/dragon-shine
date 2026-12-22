@@ -190,6 +190,17 @@ def check_process_guard(report: Report) -> None:
                 f'python "{SKILL_ROOT / "guard" / "install_process_guard.py"}"  (SETUP.md 8장)')
 
 
+def check_long_result_guard(report: Report, root: Path) -> None:
+    """사용자 설정이나 프로젝트 설정(.claude/settings.json) 어느 쪽에 넣어도 된다."""
+    project = root / ".claude" / "settings.json"
+    in_project = project.is_file() and "long_result_guard.py" in project.read_text(encoding="utf-8", errors="replace")
+    if in_project or "long_result_guard.py" in user_settings_text():
+        report.ok(f"긴 결과 지킴이 훅 설치됨({'프로젝트 .claude/settings.json' if in_project else '~/.claude/settings.json'})")
+        return
+    report.warn("긴 결과 지킴이 훅 없음 — 긴 명령 결과가 그대로 쌓여 그 뒤 모든 요청이 다시 읽음",
+                f'settings.json의 hooks.PostToolUse에 "{SKILL_ROOT / "guard" / "long_result_guard.py"}"를 더한다(SETUP.md 9장)')
+
+
 def main(argv: list[str]) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -209,6 +220,7 @@ def main(argv: list[str]) -> int:
     check_session_programs(report, root)
     check_language_guard(report)
     check_process_guard(report)
+    check_long_result_guard(report, root)
     check_link(report, root)
     check_pane_copies(report)
     print(f"\n결과: 실패 {report.failed} · 경고 {report.warned}")
