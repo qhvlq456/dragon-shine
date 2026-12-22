@@ -10,7 +10,6 @@ import contextlib
 import fnmatch
 import json
 import shutil
-import subprocess
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -19,7 +18,7 @@ import lock_file
 import pool_files
 import settings
 import shine_files
-from gitcmd import must
+from gitcmd import git, must
 
 LEASE_MINUTES = 20  # 설정이 없을 때. 시험 한 번(새로 고침·EditMode·씬)이 보통 10~15분
 AFTER_TEST_MINUTES = 5
@@ -100,7 +99,7 @@ def save(root: Path, tree: Path, slot: str, who: str, files: list[str]) -> Path:
     place = pool_files.folder(root, "saved", label)
     place.mkdir(parents=True)
     try:
-        patch = subprocess.run(["git", "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD"], cwd=tree, capture_output=True)
+        patch = git(tree, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", binary=True)
         if patch.returncode != 0:
             raise RuntimeError(patch.stderr.decode("utf-8", errors="replace").strip()[-300:])
         (place / "changes.patch").write_bytes(patch.stdout)

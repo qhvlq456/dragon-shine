@@ -6,12 +6,16 @@
 """
 import argparse
 import collections
-import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gitcmd  # noqa: E402
 
 
 def git(root, *args):
     """실패하면 None. 빈 결과(남은 것 없음)와 섞이면 살아 있는 분기가 지울 후보가 된다."""
-    done = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    done = gitcmd.git(None, "-C", str(root), *args)
     return done.stdout if done.returncode == 0 else None
 
 

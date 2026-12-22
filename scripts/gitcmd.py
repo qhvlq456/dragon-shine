@@ -1,4 +1,4 @@
-"""git을 부르는 공통 함수. 표준 라이브러리만 사용."""
+"""git을 부르는 공통 함수. git 프로그램은 여기서만 띄운다(다른 도구는 git·patient·must를 부른다). 표준 라이브러리만 사용."""
 
 from __future__ import annotations
 
@@ -21,8 +21,15 @@ def clipped(text: str, limit: int = 1500) -> str:
     head = limit // 3
     return text if len(text) <= limit else text[:head] + "\n…(가운데 줄임)…\n" + text[-(limit - head):]
 
-def git(cwd: Path, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=cwd, input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+def git(cwd: Path | None, *args: str, stdin: str | bytes | None = None, binary: bool = False,
+        timeout: float | None = None) -> subprocess.CompletedProcess:
+    """git을 한 번 부른다. 실패해도 예외 없이 결과를 돌려준다(returncode로 본다).
+    cwd = 돌릴 폴더(없는 폴더면 OSError). None이면 지금 폴더: 폴더를 `-C`로 넘겨 없는 폴더도 실패 결과로 받고 싶을 때.
+    binary = 글로 풀지 않고 바이트 그대로(패치·엑셀). timeout = 이 초가 지나면 subprocess.TimeoutExpired."""
+    if binary:
+        return subprocess.run(["git", *args], cwd=cwd, input=stdin, capture_output=True, timeout=timeout)
+    return subprocess.run(["git", *args], cwd=cwd, input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
 
 
 def patient(cwd: Path, *args: str, stdin: str | None = None, undo: Callable[[], None] | None = None) -> subprocess.CompletedProcess[str]:

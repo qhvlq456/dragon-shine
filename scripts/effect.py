@@ -9,11 +9,11 @@ import argparse
 import csv
 import json
 import re
-import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
 
+import gitcmd
 import pool_log
 
 FIELDS = ["이름", "시작", "끝", "자리 횟수", "자리 분", "시험 분", "기다림 분", "AI 응답", "쓴 토큰", "새로 읽은 토큰", "다시 읽은 토큰", "통합 커밋"]
@@ -77,7 +77,7 @@ def token_numbers(home: Path, root: Path, start: datetime, end: datetime) -> dic
 def commits(root: Path, ref: str, start: datetime, end: datetime, paths: list[str]) -> int:
     """구간 안에 그 분기로 새로 들어온 커밋 수(언제 만들었는지가 아니라 언제 합쳐졌는지). 합치기 커밋은 뺀다."""
     def git(*args: str) -> str:
-        out = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+        out = gitcmd.git(None, "-C", str(root), *args)
         if out.returncode != 0:
             raise SystemExit(f"[효과] 분기를 읽지 못함: {ref}")
         return out.stdout.strip()

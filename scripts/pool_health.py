@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import contextlib
 import json
-import subprocess
+import subprocess  # TimeoutExpired만 쓴다. git은 gitcmd로 부른다
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Iterator
 
 import shine_files
+from gitcmd import git
 
 LEFT_LOCK_SECONDS = 3 * 60  # 자리를 혼자 쥔 뒤에도 이만큼 그대로면 도는 git의 것이 아니다
 STALL_SECONDS = 10 * 60
@@ -23,7 +24,7 @@ class Stalled(Exception):
 
 def clear_left_index_lock(tree: Path) -> bool:
     """도중에 끊긴 git이 남긴 index.lock을 치운다. 자리를 혼자 쥔 뒤에만 부른다. 치웠는지 돌려준다."""
-    found = subprocess.run(["git", "-C", str(tree), "rev-parse", "--absolute-git-dir"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    found = git(None, "-C", str(tree), "rev-parse", "--absolute-git-dir")
     if found.returncode != 0:
         return False
     lock = Path(found.stdout.strip()) / "index.lock"
@@ -39,7 +40,7 @@ def clear_left_index_lock(tree: Path) -> bool:
 def fetch(root: Path, seconds: float) -> None:
     """원격을 받는다. 네트워크가 답하지 않으면 있는 것으로 이어 간다."""
     try:
-        subprocess.run(["git", "-C", str(root), "fetch", "-q", "origin"], capture_output=True, timeout=seconds)
+        git(None, "-C", str(root), "fetch", "-q", "origin", timeout=seconds)
     except subprocess.TimeoutExpired:
         pass
 

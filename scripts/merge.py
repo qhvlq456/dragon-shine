@@ -8,6 +8,10 @@
 브랜치 이름은 origin/ 없이 써도 되고(origin/<이름>을 먼저 찾음), 저장소는 --repo(기본 현재 폴더).
 """
 import argparse, fnmatch, io, re, subprocess, sys, tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gitcmd  # noqa: E402
 
 GENERATED = ['*.unity', '*.prefab', '*.asset', '*.controller', '*.anim', '*.meta', '*.mat', '*.spriteatlas*']
 STATUS_MD = ['docs/milestones/*.md', 'docs/status/*.md', 'docs/USER_REVIEW.md', 'HANDOFF.md', 'docs/ROADMAP.md']
@@ -45,7 +49,11 @@ def merge_status_text(text):
 
 
 def git(repo, *args, data=None, check=True):
-    return subprocess.run(['git', '-C', repo, *args], input=data, capture_output=True, check=check)
+    """바이트 그대로 주고받는다(엑셀·LFS). check면 실패할 때 CalledProcessError."""
+    done = gitcmd.git(None, '-C', str(repo), *args, stdin=data, binary=True)
+    if check and done.returncode != 0:
+        raise subprocess.CalledProcessError(done.returncode, done.args, done.stdout, done.stderr)
+    return done
 
 
 def ref(repo, name):
