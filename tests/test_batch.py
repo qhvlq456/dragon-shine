@@ -283,6 +283,31 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(sorted((s.who, s.sha) for s in batch.collect(self.root, "pool_a")), [("a", "2"), ("b", "1")])
         self.assertEqual(batch.collect(self.root, "pool_a"), [])
 
+    def test_another_branch_waiting_is_not_wiped(self) -> None:  # #196
+        self.assertEqual(batch.put(self.root, self.sub("a", "1")), (True, ""))
+        put, said = batch.put(self.root, batch.Submission(who="a", branch="other", sha="9"))
+        self.assertFalse(put)
+        self.assertIn("a 1", said)
+        self.assertEqual([(s.branch, s.sha) for s in batch.collect(self.root, "pool_a")], [("a", "1")], "앞 것이 그대로 남음")
+
+    def test_replacing_says_what_was_dropped_and_keeps_the_unread_result(self) -> None:  # #196
+        batch.put(self.root, self.sub("a", "1"))
+        batch.collect(self.root, "pool_a")
+        batch.finish(self.root, "pool_a", self.sub("a", "1"), batch.Outcome("실패", failures=[("T.X", "터짐")]))
+        batch.put(self.root, self.sub("a", "2"))
+        self.assertIn("1의 결과(실패)", batch.put(self.root, self.sub("a", "3"))[1])
+        self.assertIn("아직 돌지 않은 3", batch.put(self.root, self.sub("a", "4"))[1])
+        self.assertEqual(batch.take_result(self.root, "a", "1").failures, [("T.X", "터짐")], "받지 않은 결과는 지우지 않음")
+
+    def test_results_pile_up_with_the_failure_and_stage(self) -> None:  # 다음 실행이 덮어쓰지 않음
+        batch.finish(self.root, "pool_a", self.sub("a", "1"), batch.Outcome("실패", failures=[("T.X", "터짐 " * 300)], stage="PlayMode"))
+        batch.take_result(self.root, "a", "1")
+        batch.finish(self.root, "pool_a", self.sub("a", "2"), batch.Outcome("통과"))
+        rows = batch.history(self.root, "a")
+        self.assertEqual([(r["sha"], r["status"], r["stage"]) for r in rows], [("1", "실패", "PlayMode"), ("2", "통과", "")])
+        self.assertEqual(rows[0]["failures"], [["T.X", "터짐 " * 300]], "실패 문구는 자르지 않음")
+        self.assertIn("떨어진 단계: PlayMode", batch.describe(batch.Outcome("실패", stage="PlayMode")))
+
     def test_unfinished_batch_goes_back_to_the_inbox(self) -> None:
         batch.put(self.root, self.sub("a"))
         batch.collect(self.root, "pool_a")

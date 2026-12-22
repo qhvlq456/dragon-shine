@@ -70,6 +70,14 @@ def is_lfs_pointer(path):
         return stream.read(len(LFS_HEAD)) == LFS_HEAD
 
 
+def stacked_why(rows, item, why):
+    """다시 등록해도 앞 사유를 지우지 않는다: 앞 사유(날짜) 뒤에 새 사유를 붙인다. 같은 사유는 한 번만."""
+    old = next((row for row in rows if row["item"] == item), None)
+    if not old or why in old["why"]:
+        return old["why"] if old else why
+    return f"{old['why']} ({old['date']}) / {why}"
+
+
 def add(root, item, source, why, discard=trash):
     root, source = Path(root), Path(source)
     parts = item.split("/")
@@ -90,6 +98,7 @@ def add(root, item, source, why, discard=trash):
     fresh = target.with_name(target.name + ".new")
     if fresh.exists():
         return [f"지난번에 끝내지 못한 폴더가 있다: {fresh}"]
+    why = stacked_why(read_index(root), item, why)
     rows = []
     for path in files:
         copy = fresh / path.relative_to(base)

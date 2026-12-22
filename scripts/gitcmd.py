@@ -14,6 +14,13 @@ HELD_FILE = re.compile(r"unable to write|could not write|couldn't set '|unable t
 HELD_PAUSES = (0.2, 0.5, 1, 2, 4)
 
 
+
+def clipped(text: str, limit: int = 1500) -> str:
+    """긴 오류를 줄인다. 앞 3분의 1(첫 줄의 예외 이름)과 끝(마지막 위치)을 함께 남긴다."""
+    text = text.strip()
+    head = limit // 3
+    return text if len(text) <= limit else text[:head] + "\n…(가운데 줄임)…\n" + text[-(limit - head):]
+
 def git(cwd: Path, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", *args], cwd=cwd, input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace")
 

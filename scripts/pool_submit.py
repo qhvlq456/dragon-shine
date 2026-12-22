@@ -142,7 +142,12 @@ def submit(root: Path, args: argparse.Namespace) -> int:
         if reason:
             say(f"[실패] {reason}")
             return 1
-        batch.put(root, batch.Submission(args.who, branch, sha, pool_files.split_names(args.filter), pool_files.split_names(args.playmode), args.bake))
+        put, said = batch.put(root, batch.Submission(args.who, branch, sha, pool_files.split_names(args.filter), pool_files.split_names(args.playmode), args.bake))
+        if not put:
+            say(f"[막음] {said}")
+            return 1
+        if said:
+            say(f"[바꿈] {said}")
         say(f"[묶음] {args.who} 올림: {branch} {sha[:8]}")
         sys.stdout.flush()
         if args.no_wait:
@@ -160,6 +165,8 @@ def submit(root: Path, args: argparse.Namespace) -> int:
         say(f"[대기] {args.wait_minutes:.0f}분 안에 끝나지 않음. 올려 둔 것은 그대로이니 같은 명령을 다시 부를 것")
         return 2
     say(batch.describe(done))
+    if done.status != "통과":
+        say(f"  지난 결과 기록(실패 문구 전체): {batch.history_path(root, args.who)}")
     say(tell.run_shine(root, "board", "sync"))
     return 0 if done.status == "통과" else 1
 

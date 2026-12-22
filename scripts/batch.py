@@ -23,11 +23,12 @@ import heavy
 import pool_files
 import quick
 import shine_files
-from gitcmd import content_key, must, patient
+from gitcmd import clipped, content_key, must, patient
 
 KEEP_REFS = 6
 RESULT_NAME_TRIES = 50
 KEEP_PASSED = 200
+KEEP_HISTORY = 30  # 사람마다 남기는 지난 결과 수
 CLEAN_KEEP = ("Library", "Temp", "Logs", "UserSettings")
 
 
@@ -56,6 +57,7 @@ class Outcome:
     failures: list[tuple[str, str]] = field(default_factory=list)
     ref: str = ""
     total: int = 0
+    stage: str = ""  # 떨어진 단계: 합치기 · 컴파일·굽기 · EditMode · PlayMode
 
 
 class Editor(Protocol):
@@ -72,10 +74,23 @@ def batch_dir(root: Path, *parts: str) -> Path:
     return pool_files.folder(root, "batch", *parts)
 
 
-def put(root: Path, sub: Submission) -> None:
-    """올린다. 같은 이름이 또 올리면 새 것으로 바뀐다."""
-    batch_dir(root, "done", pool_files.file_of(sub.who)).unlink(missing_ok=True)
-    shine_files.write_json(batch_dir(root, "inbox", pool_files.file_of(sub.who)), asdict(sub))
+def put(root: Path, sub: Submission) -> tuple[bool, str]:
+    """올린다. 같은 이름이 같은 분기를 또 올리면 새 커밋으로 바꾼다. 무엇이 바뀌었는지 말로 돌려준다(#196).
+    아직 돌지 않은 다른 분기가 있으면 지우지 않고 올리지도 않는다(False). 받지 않은 앞 결과도 지우지 않는다."""
+    name = pool_files.file_of(sub.who)
+    inbox, done = batch_dir(root, "inbox", name), batch_dir(root, "done", name)
+    waiting = json.loads(inbox.read_text(encoding="utf-8")) if inbox.exists() else None
+    if waiting and waiting["branch"] != sub.branch:
+        return False, (f"아직 돌지 않은 {waiting['branch']} {waiting['sha'][:8]}가 있음. "
+                       "두 분기를 한 분기로 합쳐 올리거나, 그것이 끝난 뒤 올릴 것")
+    said = []
+    if waiting and waiting["sha"] != sub.sha:
+        said.append(f"아직 돌지 않은 {waiting['sha'][:8]}를 새 커밋으로 바꿈")
+    result = json.loads(done.read_text(encoding="utf-8")) if done.exists() else None
+    if result and result["sha"] != sub.sha:
+        said.append(f"앞서 올린 {result['sha'][:8]}의 결과({result['status']})를 아직 받지 않음")
+    shine_files.write_json(inbox, asdict(sub))
+    return True, " · ".join(said)
 
 
 def running(root: Path) -> dict[str, list[str]]:
@@ -130,7 +145,26 @@ def finish(root: Path, slot: str, sub: Submission, outcome: Outcome) -> None:
             commits = [sha for sha in passed_commits(root) if sha != sub.sha] + [sub.sha]
             shine_files.write_json(path, {"commits": commits[-KEEP_PASSED:]})
     shine_files.write_json(batch_dir(root, "done", pool_files.file_of(sub.who)), {"sha": sub.sha, **asdict(outcome)})
+    remember(root, sub, outcome)
     batch_dir(root, "running", slot, pool_files.file_of(sub.who)).unlink(missing_ok=True)
+
+
+def history_path(root: Path, who: str) -> Path:
+    return batch_dir(root, "history", pool_files.file_of(who))
+
+
+def history(root: Path, who: str) -> list[dict]:
+    """지난 결과(오래된 것부터). 다음 실행이 덮어쓰지 않는다."""
+    path = history_path(root, who)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+
+def remember(root: Path, sub: Submission, outcome: Outcome) -> None:
+    """결과를 사람마다 쌓아 둔다: 떨어진 시험의 실패 문구와 단계까지(done 파일은 읽으면 지워지고 다음 실행이 덮어쓴다)."""
+    path = history_path(root, sub.who)
+    with shine_files.locked(path):
+        rows = history(root, sub.who) + [{"at": datetime.now().isoformat(timespec="seconds"), "branch": sub.branch, "sha": sub.sha, **asdict(outcome)}]
+        shine_files.write_json(path, rows[-KEEP_HISTORY:])
 
 
 def take_result(root: Path, who: str, sha: str) -> Outcome | None:
@@ -247,9 +281,9 @@ class Batch:
             if not drop_conflicts:
                 continue
             if files:
-                self.out[sub.who] = Outcome("충돌", f"최신 통합 분기를 합치고 다시 올릴 것. 충돌: {', '.join(files[:8])}")
+                self.out[sub.who] = Outcome("충돌", f"최신 통합 분기를 합치고 다시 올릴 것. 충돌: {', '.join(files[:8])}", stage="합치기")
             else:
-                self.out[sub.who] = Outcome("오류", f"합치지 못함. 그대로 다시 올릴 것: {done.stderr.strip()[-200:]}")
+                self.out[sub.who] = Outcome("오류", f"합치지 못함. 그대로 다시 올릴 것: {clipped(done.stderr, 300)}", stage="합치기")
         return merged
 
     def keep_generated(self, files: list[str]) -> bool:
@@ -338,6 +372,7 @@ class Batch:
     def settle(self, subs: list[Submission], failed: list[tuple[str, str]], names: list[str]) -> list[Submission]:
         """실패를 만든 분기를 찾아 빼고 남은 분기를 돌려준다. 못 찾으면 모두 실패."""
         files = {s.who: changed_files(self.tree, self.base, s) for s in subs}
+        stage = "컴파일·굽기" if any(name == "컴파일·굽기" for name, _ in failed) else "EditMode"
         blamed = {blame(n, m, subs, files) for n, m in failed} - {None}
         order = sorted(subs, key=lambda s: -sum(score(n, m, s, files[s.who]) for n, m in failed))
         tries = [blamed] if blamed else []
@@ -348,7 +383,7 @@ class Batch:
                 continue
             for who in out:
                 mine = [f for f in failed if len(out) == 1 or blame(*f, subs, files) in (who, None)]
-                self.out[who] = Outcome("실패", "이 분기를 빼면 통과함", mine)
+                self.out[who] = Outcome("실패", "이 분기를 빼면 통과함", mine, stage=stage)
             self.note.append(f"뺀 분기: {', '.join(sorted(out))}. 남은 것은 실패했던 시험만 다시 확인")
             return rest
         alone = len(subs) == 1
@@ -356,7 +391,7 @@ class Batch:
         if not read_passed(self.root).get(content_key(self.tree, self.base, self.config.get("testedPaths", []))):
             note += (" " if note else "") + "통합 분기만의 전체 통과 기록은 없음"
         for sub in subs:
-            self.out[sub.who] = Outcome("실패", note, failed)
+            self.out[sub.who] = Outcome("실패", note, failed, stage=stage)
         return []
 
     def verify(self, subs: list[Submission]) -> None:
@@ -381,7 +416,7 @@ class Batch:
         rows = self.run(None, skip)
         if not rows:
             for sub in subs:
-                self.out[sub.who] = Outcome("오류", "시험이 돌지 않음(에디터 상태 확인). 통과로 치지 않음")
+                self.out[sub.who] = Outcome("오류", "시험이 돌지 않음(에디터 상태 확인). 통과로 치지 않음", stage="EditMode")
             return
         for sub in subs:
             missing = [f for f in sub.filters if not any(re.search(f, name, re.IGNORECASE) for name in [*(r.name for r in rows), *skip])]
@@ -415,7 +450,7 @@ class Batch:
         if not failed:
             return subs
         for sub in subs:
-            self.out[sub.who] = Outcome("실패", "PlayMode 전체 실패(누구 것인지 가리지 않음, 통합 분기에 원래 있던 실패일 수 있음)", failed)
+            self.out[sub.who] = Outcome("실패", "PlayMode 전체 실패(누구 것인지 가리지 않음, 통합 분기에 원래 있던 실패일 수 있음)", failed, stage="PlayMode")
         self.note.append(f"PlayMode 전체 실패 {len(failed)}개")
         return []
 
@@ -429,7 +464,7 @@ class Batch:
                     rows = self.editor.run_playmode(name)
                 failed += [(name, "돌지 않음")] if not rows else self.failures(rows)
             if failed:
-                self.out[sub.who] = Outcome("실패", "PlayMode 실패. 묶음 커밋에는 이 분기도 들어 있음", failed)
+                self.out[sub.who] = Outcome("실패", "PlayMode 실패. 묶음 커밋에는 이 분기도 들어 있음", failed, stage="PlayMode")
                 self.note.append(f"PlayMode 실패한 분기가 묶음 커밋에 있음: {sub.who}")
             else:
                 rest.append(sub)
@@ -470,6 +505,8 @@ def describe(outcome: Outcome) -> str:
     lines = [f"[묶음 결과] {outcome.status}" + (f" · 전체 {outcome.total}개" if outcome.total else "")]
     if outcome.note:
         lines.append(f"  {outcome.note}")
+    if outcome.stage and outcome.status != "통과":
+        lines.append(f"  떨어진 단계: {outcome.stage}")
     for name, message in outcome.failures[:30]:
         lines.append(f"  실패: {name} — {message[:400]}")
     if outcome.ref:

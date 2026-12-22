@@ -16,6 +16,7 @@ from pathlib import Path
 import batch
 import pool_files
 import pool_log
+from gitcmd import clipped
 from tell import say
 
 COMPILE_WAIT_SECONDS = 900
@@ -231,7 +232,7 @@ class UnityEditor:
             for code in codes:
                 done = self.call("script", "eval", "--code", code, timeout=BAKE_TIMEOUT_SECONDS)
                 if done.returncode != 0:
-                    return f"굽기 실패({code}): {(done.stderr or done.stdout).strip()[-1500:]}"
+                    return f"굽기 실패({code}): {clipped(done.stderr or done.stdout)}"
             problem = wait_compiled(self.unity, self.tree)
             if not problem:
                 self.blank()
@@ -247,7 +248,7 @@ class UnityEditor:
         while not self.result.exists() and time.monotonic() < deadline:
             time.sleep(COMPILE_POLL_SECONDS)
         if not self.result.exists():
-            say(f"[실패] 시험이 돌지 않음: {(done.stderr or done.stdout).strip()[-500:]}")
+            say(f"[실패] 시험이 돌지 않음: {clipped(done.stderr or done.stdout, 500)}")
             return None
         return parse_rows(self.result.read_text(encoding="utf-8"))
 

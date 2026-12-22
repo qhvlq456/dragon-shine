@@ -27,6 +27,13 @@ class ApprovedTests(unittest.TestCase):
         self.assertEqual(["heroes/knight/new.png"], [row["file"] for row in approved.read_index(self.root)])
         self.assertEqual([], approved.check(self.root))
 
+    def test_adding_again_keeps_the_earlier_reason(self):
+        self.assertEqual([], self.add(self.old, "1차 합격"))
+        date = approved.read_index(self.root)[0]["date"]
+        self.assertEqual([], self.add(self.new, "색만 고쳐 다시 합격"))
+        self.assertEqual([], self.add(self.new, "색만 고쳐 다시 합격"))
+        self.assertEqual([f"1차 합격 ({date}) / 색만 고쳐 다시 합격"], [row["why"] for row in approved.read_index(self.root)])
+
     def test_old_file_is_not_approved_even_with_same_name(self):
         self.add(self.new)
         self.assertEqual([str(self.old)], approved.not_approved(self.root, [self.old, self.new]))
