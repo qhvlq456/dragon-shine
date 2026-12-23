@@ -7,14 +7,16 @@ import json
 import os
 import subprocess
 import threading
+import sys
 import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-import test_crew
-from test_crew import crew, git, run  # scripts 폴더를 찾는 길도 여기서 열린다
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests.test_lease로 불러도 옆 시험을 찾게
+import test_crew  # noqa: E402
+from test_crew import crew, git, run  # noqa: E402 — scripts 폴더를 찾는 길도 여기서 열린다
 
 import batch
 import lease
