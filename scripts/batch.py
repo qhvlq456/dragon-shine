@@ -2,7 +2,7 @@
 
 결과를 기다리는 세션 가운데 하나가 빈 자리를 잡아, 그때까지 올라온 것을 한 묶음으로 돌린다.
 빈 자리가 또 있으면 그다음 올라온 것은 다른 세션이 그 자리에서 동시에 돌린다(자리마다 묶음 하나).
-합침 → 새로 고침·컴파일 → 굽기(필요할 때) → 전체 EditMode → 실패한 분기만 빼고 실패했던 시험만 다시 → PlayMode.
+합침 → 새로 고침·컴파일 → 굽기(필요할 때) → 전체 EditMode → 실패한 분기만 빼고 실패했던 시험만 다시 → PlayMode(실패면 같은 방식으로 가림).
 설정 batch.areaMode가 "changed"면 바뀐 파일이 닿은 분야(batch.areas)와 공통만 돈다(분야 밖 파일·통합 검증이면 전체).
 결과 커밋은 refs/heads/batch/<올린 이들>에 남는다(같은 이름이 있으면 -2, -3). push는 하지 않는다.
 """
@@ -454,40 +454,72 @@ class Batch:
     def failures(self, rows: list[TestRow]) -> list[tuple[str, str]]:
         return [(r.name, r.message) for r in rows if r.status == "Failed"]
 
-    def retry(self, subs: list[Submission], names: list[str]) -> list[tuple[str, str]] | None:
-        """남은 분기만 다시 합쳐 실패했던 시험과 그 분기들의 필터만 돌린다. None이면 시험 자체를 못 돌림."""
+    def retry(self, subs: list[Submission], names: list[str], play: list[str] | None = None) -> list[tuple[str, str]] | None:
+        """남은 분기만 다시 합쳐 실패했던 시험과 그 분기들의 필터만 돌린다. play를 주면 EditMode 대신 그 PlayMode 시험만.
+        None이면 시험 자체를 못 돌림."""
         self.say(f"[묶음] {', '.join(s.who for s in subs)}만 합쳐 다시 확인")
         if len(self.merge(subs, drop_conflicts=False)) != len(subs):
             return None
         problem = self.build(subs)
         if problem:
             return [("컴파일·굽기", problem)]
+        if play:
+            return self.play_rows(play)
         if not names:
             return []
         rows = self.run([re.escape(n) for n in names] + [f for s in subs for f in s.filters])
         return None if rows is None else self.failures(rows)
 
+    def play_rows(self, names: list[str]) -> list[tuple[str, str]]:
+        """PlayMode 시험을 이름마다 돌려 실패만 모은다. 결과가 없으면 "돌지 않음"."""
+        failed = []
+        for name in names:
+            with self.step("시험"):
+                rows = self.editor.run_playmode(name)
+            failed += [(name, "돌지 않음")] if not rows else self.failures(rows)
+        return failed
+
     def run(self, groups: list[str] | None, skip: dict[str, int] | None = None) -> list[TestRow] | None:
         with self.step("시험"):
             return self.editor.run_tests(groups, skip) if skip else self.editor.run_tests(groups)
 
-    def settle(self, subs: list[Submission], failed: list[tuple[str, str]], names: list[str]) -> list[Submission]:
-        """실패를 만든 분기를 찾아 빼고 남은 분기를 돌려준다. 못 찾으면 모두 실패."""
+    def drop(self, subs: list[Submission], failed: list[tuple[str, str]], names: list[str],
+             play: list[str] | None = None) -> list[Submission] | None:
+        """실패를 만든 분기를 찾아 빼고 남은 분기를 돌려준다. 못 찾으면 None(결과는 부른 쪽이 적는다).
+        play를 주면 PlayMode 실패: 그 시험만 다시 돌고, 다시 도는 횟수는 실린 분기 수까지(오래 걸림)."""
         files = {s.who: changed_files(self.tree, self.base, s) for s in subs}
-        stage = "컴파일·굽기" if any(name == "컴파일·굽기" for name, _ in failed) else "EditMode"
+        stage = "PlayMode" if play else "컴파일·굽기" if any(name == "컴파일·굽기" for name, _ in failed) else "EditMode"
         blamed = {blame(n, m, subs, files) for n, m in failed} - {None}
         order = sorted(subs, key=lambda s: -sum(score(n, m, s, files[s.who]) for n, m in failed))
         tries = [blamed] if blamed else []
         tries += [{s.who} for s in order if {s.who} != blamed]
+        limit, ran = (len(subs) if play else len(tries)), 0
+        found = None
         for out in tries:
             rest = [s for s in subs if s.who not in out]
-            if not rest or self.retry(rest, names) != []:
+            if not rest:
+                continue
+            if ran >= limit:
+                break
+            ran += 1
+            if self.retry(rest, names, play) != []:
                 continue
             for who in out:
                 mine = [f for f in failed if len(out) == 1 or blame(*f, subs, files) in (who, None)]
                 self.out[who] = Outcome("실패", "이 분기를 빼면 통과함", mine, stage=stage)
             self.note.append(f"뺀 분기: {', '.join(sorted(out))}. 남은 것은 실패했던 시험만 다시 확인")
+            found = rest
+            break
+        if play and ran:
+            self.note.append(f"PlayMode 실패를 가리려고 {ran}번 다시 돎")
+        return found
+
+    def settle(self, subs: list[Submission], failed: list[tuple[str, str]], names: list[str]) -> list[Submission]:
+        """실패를 만든 분기를 찾아 빼고 남은 분기를 돌려준다. 못 찾으면 모두 실패."""
+        rest = self.drop(subs, failed, names)
+        if rest is not None:
             return rest
+        stage = "컴파일·굽기" if any(name == "컴파일·굽기" for name, _ in failed) else "EditMode"
         alone = len(subs) == 1
         note = "" if alone else "누구 것인지 가리지 못함(통합 분기에 원래 있던 실패이거나 여러 분기가 같이 만든 실패)"
         if not read_passed(self.root).get(content_key(self.tree, self.base, self.config.get("testedPaths", []))):
@@ -615,27 +647,24 @@ class Batch:
             scope = f"분야({', '.join(self.scope.areas)}·공통)"
             ran = {name.lower() for sub in subs for name in sub.playmode}
             names = [name for name in names if name.lower() not in ran]
-        failed = []
-        for name in names:
-            with self.step("시험"):
-                rows = self.editor.run_playmode(name)
-            failed += [(name, "돌지 않음")] if not rows else self.failures(rows)
+        failed = self.play_rows(names)
         if not failed:
             return subs
-        for sub in subs:
-            self.out[sub.who] = Outcome("실패", f"PlayMode {scope} 실패(누구 것인지 가리지 않음, 통합 분기에 원래 있던 실패일 수 있음)", failed, stage="PlayMode")
         self.note.append(f"PlayMode {scope} 실패 {len(failed)}개")
+        if len(subs) > 1:  # EditMode처럼 하나씩 빼고 실패한 시험만 다시 돈다
+            rest = self.drop(subs, failed, [], list(dict.fromkeys(name for name, _ in failed)))
+            if rest is not None:
+                return rest
+        word = "못함" if len(subs) > 1 else "않음"  # 한 분기 묶음은 예전 문구 그대로
+        for sub in subs:
+            self.out[sub.who] = Outcome("실패", f"PlayMode {scope} 실패(누구 것인지 가리지 {word}, 통합 분기에 원래 있던 실패일 수 있음)", failed, stage="PlayMode")
         return []
 
     def play(self, subs: list[Submission]) -> list[Submission]:
         """올라온 PlayMode 시험. 이름을 올린 분기만 책임진다(다시 합치지 않음)."""
         rest = []
         for sub in subs:
-            failed = []
-            for name in sub.playmode:
-                with self.step("시험"):
-                    rows = self.editor.run_playmode(name)
-                failed += [(name, "돌지 않음")] if not rows else self.failures(rows)
+            failed = self.play_rows(sub.playmode)
             if failed:
                 self.out[sub.who] = Outcome("실패", "PlayMode 실패. 묶음 커밋에는 이 분기도 들어 있음", failed, stage="PlayMode")
                 self.note.append(f"PlayMode 실패한 분기가 묶음 커밋에 있음: {sub.who}")
