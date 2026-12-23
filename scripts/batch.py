@@ -13,6 +13,7 @@ import fnmatch
 import json
 import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -211,12 +212,16 @@ def done_path(root: Path, who: str, sha: str) -> Path:
     return batch_dir(root, "done", Path(pool_files.file_of(who)).stem, f"{sha}.json")
 
 
+STALE_SECONDS = 600  # 옛 자리 결과가 이만큼 안 받혔으면 받을 사람이 없는 것
+
+
 def put_result(root: Path, who: str, sha: str, outcome: Outcome) -> None:
-    """결과를 남긴다. 옛 자리(사람마다 한 파일)가 비어 있으면 거기에도 쓴다: 고치기 전에 떠서 기다리는 프로그램이 받게."""
+    """결과를 남긴다. 옛 자리(사람마다 한 파일)가 비었거나 거기 결과가 STALE_SECONDS 넘게 안 받힌 것이면 거기에도 쓴다
+    (기다리는 명령은 몇 초 안에 받아 가니, 오래 남은 것은 받을 사람이 없는 것 — 그대로 두면 옛 코드로 기다리는 명령이 끝나지 않았다): 고치기 전에 떠서 기다리는 프로그램이 받게."""
     data = {"sha": sha, **asdict(outcome)}
     shine_files.write_json(done_path(root, who, sha), data)
     old = batch_dir(root, "done", pool_files.file_of(who))
-    if not old.exists():
+    if not old.exists() or time.time() - old.stat().st_mtime > STALE_SECONDS:
         shine_files.write_json(old, data)
 
 

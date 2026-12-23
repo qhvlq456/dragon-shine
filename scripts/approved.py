@@ -19,6 +19,7 @@ import datetime
 import fnmatch
 import hashlib
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -290,6 +291,32 @@ def selftest():
     return 0
 
 
+def game_check(root) -> str:
+    """확정본을 바꾼 뒤 프로젝트의 게임 대조 검사(설정 approved.gameCheck)를 돌린다. 실패하면 경고 글, 설정이 없으면 순서 안내.
+
+    게임 그림보다 확정본이 먼저 바뀌면 그 검사를 push 전에 도는 다른 세션이 모두 막힌다.
+    """
+    sys.path.insert(0, str(Path(__file__).parent))
+    import settings
+    folder = next((p for p in [Path(root).resolve(), *Path(root).resolve().parents] if settings.config_file(p)), None)
+    command = settings.read_file(folder).get("approved", {}).get("gameCheck") if folder else None
+    if not command:
+        return "안내: 게임 그림을 바꾸는 push와 같은 턴에 확정본을 바꿀 것(먼저 바꾸면 게임 대조 검사가 남의 push를 막음)"
+    done = subprocess.run(command, shell=True, cwd=folder, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if done.returncode == 0:
+        return ""
+    tail = "\n".join((done.stdout + done.stderr).strip().splitlines()[-5:])
+    return ("⚠ 게임에 없는 확정본이 생김 — 이대로면 이 검사를 도는 모든 push가 막힌다. 게임 그림을 같은 push로 올리거나 확정본을 되돌릴 것:\n"
+            + tail)
+
+
+def tell_game(problems, root) -> None:
+    """바꾸기가 됐을 때만 게임 대조 결과를 보인다. 종료 코드는 바꾸지 않는다(경고일 뿐)."""
+    told = "" if problems else game_check(root)
+    if told:
+        print(told)
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -322,13 +349,16 @@ def main():
     if args.command == "add":
         problems = add(args.root, args.item, args.source, args.why)
         print("\n".join(problems) or "넣음: " + args.item)
+        tell_game(problems, args.root)
     elif args.command == "rehash":
         problems = rehash(args.root, args.files, args.why)
         print("\n".join(problems) or f"해시 갱신: {len(args.files)}개")
+        tell_game(problems, args.root)
     elif args.command == "retire":
         before = len(read_index(args.root))
         problems = retire(args.root, args.targets, args.why)
         print("\n".join(problems) or f"뺌: {before - len(read_index(args.root))}개(휴지통으로, 근거는 {RETIRED})")
+        tell_game(problems, args.root)
     elif args.command == "check":
         problems = check(args.root)
         print("\n".join(problems) or f"확정본 {len(read_index(args.root))}개 모두 맞음")
