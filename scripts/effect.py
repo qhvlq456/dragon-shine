@@ -139,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             rows[old] = row
         args.csv.parent.mkdir(parents=True, exist_ok=True)
-        with args.csv.open("w", encoding="utf-8", newline="") as handle:
+        with args.csv.open("w", encoding="utf-8-sig", newline="") as handle:  # BOM: 한국어 엑셀이 깨지지 않게
             writer = csv.DictWriter(handle, FIELDS)
             writer.writeheader()
             writer.writerows(rows)

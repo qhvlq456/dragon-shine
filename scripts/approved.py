@@ -44,7 +44,7 @@ def read_index(root):
 
 
 def write_index(root, rows):
-    with open(Path(root) / INDEX, "w", encoding="utf-8", newline="") as target:
+    with open(Path(root) / INDEX, "w", encoding="utf-8-sig", newline="") as target:  # BOM: 한국어 엑셀이 깨지지 않게
         writer = csv.DictWriter(target, FIELDS)
         writer.writeheader()
         writer.writerows(sorted(rows, key=lambda row: row["file"]))
@@ -145,7 +145,7 @@ def retire(root, targets, why, discard=trash):
     write_index(root, [row for row in rows if row not in picked])
     log = root / RETIRED
     fresh = not log.exists()
-    with open(log, "a", encoding="utf-8", newline="") as target:
+    with open(log, "a", encoding="utf-8-sig" if fresh else "utf-8", newline="") as target:  # BOM은 파일 맨 앞에 한 번만
         writer = csv.DictWriter(target, RETIRED_FIELDS)
         if fresh:
             writer.writeheader()
