@@ -6,6 +6,7 @@ import argparse
 from pathlib import Path
 
 import batch
+import drift
 import heavy
 import lease
 import lock_file
@@ -131,6 +132,8 @@ def show_pool(root: Path, args: argparse.Namespace) -> int:
         reason = pool_submit.why_not_together(root)
         say(f"[다음 묶음] {', '.join(names)}" + (f" | 동시에 시작하지 않음: {reason}" if reason else ""))
     say(heavy.describe())
+    for line in drift.describe(root):
+        say(line)
     return 0
 
 
