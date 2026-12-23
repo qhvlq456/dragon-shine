@@ -2,7 +2,8 @@
 
 결과를 기다리는 세션 가운데 하나가 빈 자리를 잡아, 그때까지 올라온 것을 한 묶음으로 돌린다.
 빈 자리가 또 있으면 그다음 올라온 것은 다른 세션이 그 자리에서 동시에 돌린다(자리마다 묶음 하나).
-합침 → 새로 고침·컴파일 → 굽기(필요할 때) → 전체 EditMode → 실패한 분기만 빼고 실패했던 시험만 다시.
+합침 → 새로 고침·컴파일 → 굽기(필요할 때) → 전체 EditMode → 실패한 분기만 빼고 실패했던 시험만 다시 → PlayMode.
+설정 batch.areaMode가 "changed"면 바뀐 파일이 닿은 분야(batch.areas)와 공통만 돈다(분야 밖 파일·통합 검증이면 전체).
 결과 커밋은 refs/heads/batch/<올린 이들>에 남는다(같은 이름이 있으면 -2, -3). push는 하지 않는다.
 """
 
@@ -29,6 +30,7 @@ from gitcmd import clipped, content_key, must, patient
 KEEP_REFS = 6
 RESULT_NAME_TRIES = 50
 KEEP_PASSED = 200
+OUTSIDE_SHOWN = 3  # 전체가 된 이유로 보일 분야 밖 파일 수
 KEEP_HISTORY = 30  # 사람마다 남기는 지난 결과 수
 CLEAN_KEEP = ("Library", "Temp", "Logs", "UserSettings")
 
@@ -59,6 +61,18 @@ class Outcome:
     ref: str = ""
     total: int = 0
     stage: str = ""  # 떨어진 단계: 합치기 · 컴파일·굽기 · EditMode · PlayMode
+
+
+@dataclass
+class Scope:
+    """분야 스위치(batch.areaMode)를 켠 묶음이 돈 범위. areas가 None이면 전체이고 why가 그 이유."""
+    areas: list[str] | None
+    why: str = ""
+
+    def line(self) -> str:
+        if self.areas is None:
+            return f"전체 돎({self.why})"
+        return f"분야만 돎({'·'.join([*self.areas, '공통'])}): 전체 통과 기록 아님(통합 뒤 전체 시험에서 나머지 분야를 봄)"
 
 
 class Editor(Protocol):
@@ -304,6 +318,16 @@ def changed_files(tree: Path, base: str, sub: Submission) -> set[str]:
     return {line for line in patient(tree, "diff", "--name-only", f"{base}...{sub.sha}").stdout.splitlines() if line}
 
 
+def in_pattern(path: str, pattern: str) -> bool:
+    """'/'로 끝나면 그 폴더 아래 전부, 아니면 파일 이름 무늬."""
+    return path.startswith(pattern) if pattern.endswith("/") else fnmatch.fnmatch(path, pattern)
+
+
+def areas_of(path: str, areas: dict) -> list[str]:
+    """그 파일이 속한 분야 이름들(설정 areas의 paths). 없으면 빈 목록."""
+    return [name for name, area in areas.items() if any(in_pattern(path, pattern) for pattern in area.get("paths", []))]
+
+
 def score(name: str, message: str, sub: Submission, files: set[str]) -> int:
     """실패한 시험이 이 분기 것일 가능성. 필터가 맞음 > 시험 파일을 고침 > 실패 글에 고친 파일이 나옴."""
     points = 4 if any(f.lower() in name.lower() for f in sub.filters + sub.playmode) else 0
@@ -330,6 +354,7 @@ class Batch:
         self.base = must(tree, "rev-parse", f"{base}^{{commit}}")
         self.out: dict[str, Outcome] = {}
         self.note: list[str] = []
+        self.scope: Scope | None = None  # None이면 분야 스위치가 꺼져 예전처럼 전체
 
     def wipe(self) -> None:
         """커밋 안 된 것을 모두 지운다(에디터가 쓰는 폴더는 남김)."""
@@ -389,12 +414,15 @@ class Batch:
         must(self.tree, "commit", "-qm", "묶음 생성물: 에디터가 만든 " + ("씬·프리팹·.meta" if baked else ".meta") + "\n\n현황판: 없음")
         self.note.append(f"생성물 {len(paths)}개 포함")
 
+    def bakes(self, subs: list[Submission]) -> bool:
+        return (self.rebake or any(s.bake for s in subs)) and bool(self.config.get("bake"))
+
     def build(self, subs: list[Submission]) -> str | None:
         """합친 코드를 에디터에 올리고 필요하면 굽고, 시험 직전에 돌릴 코드를 돌린다. 실패면 이유."""
         problem = self.editor.prepare()
         if problem:
             return problem
-        baked = (self.rebake or any(s.bake for s in subs)) and bool(self.config.get("bake"))
+        baked = self.bakes(subs)
         if baked:
             problem = self.editor.bake(self.config["bake"])
             if problem:
@@ -476,7 +504,11 @@ class Batch:
         known = read_passed(self.root).get(content_key(self.tree, "HEAD", paths))
         if known and not self.rebake and not any(s.bake or s.playmode for s in subs):
             self.note.append(f"같은 내용이 이미 전체 통과({known['at']})라 다시 돌리지 않음")
+            if self.area_mode():
+                self.scope = Scope(None, "같은 내용이 이미 전체 통과")
             return self.accept(subs, known["total"])
+        # 분야는 합친 모든 분기로 한 번 정한다: 뒤에 떨어진 분기가 있어도 고른 범위는 더 넓을 뿐이다
+        self.scope = self.scope_of(subs) if self.area_mode() else None
         source_key = content_key(self.tree, "HEAD", paths)
         merged = must(self.tree, "rev-parse", "HEAD")
         problem = self.build_with_pure(subs, merged)
@@ -487,11 +519,16 @@ class Batch:
             source_key = ""
         # 분기를 빼고 다시 합쳤으면 merged와 내용이 달라 목록을 쓰지 않는다
         skip = quick.covered(self.root, self.tree, merged, self.config) or {}
-        rows = self.run(None, skip)
-        if not rows:
-            for sub in subs:
-                self.out[sub.who] = Outcome("오류", "시험이 돌지 않음(에디터 상태 확인). 통과로 치지 않음", stage="EditMode")
-            return
+        groups = self.edit_groups(subs)
+        if groups == []:
+            rows: list[TestRow] | None = []
+            self.note.append("고른 분야에 EditMode 시험이 없어 EditMode는 돌지 않음")
+        else:
+            rows = self.run(groups, skip)
+            if not rows:
+                for sub in subs:
+                    self.out[sub.who] = Outcome("오류", "시험이 돌지 않음(에디터 상태 확인). 통과로 치지 않음", stage="EditMode")
+                return
         for sub in subs:
             missing = [f for f in sub.filters if not any(re.search(f, name, re.IGNORECASE) for name in [*(r.name for r in rows), *skip])]
             if missing:
@@ -502,30 +539,92 @@ class Batch:
         failed = self.failures(rows)
         if failed:
             subs = self.settle(subs, failed, [n for n, _ in failed])
-        else:
+        plan = self.play_plan(subs)
+        if not failed and self.whole():  # 분야만 도는 묶음은 전체 통과로 남기지 않는다(main push 지킴이가 이 기록을 본다)
             for key in {content_key(self.tree, "HEAD", paths), source_key} - {""}:
                 remember_passed(self.root, key, total)
         with heavy.playing("묶음") if any(s.playmode for s in subs) or self.config.get("playmodeAll") else contextlib.nullcontext():
-            subs = self.play_all(self.play(subs))
+            subs = self.play_all(self.play(subs), plan)
         self.accept(subs, total)
 
-    def play_all(self, subs: list[Submission]) -> list[Submission]:
-        """화면·코드가 바뀐 묶음은 이름을 안 올려도 PlayMode 전체를 돈다.
-        2026-12-20: 이름을 올린 것만 돌아, 창이 안 열리는 결함이 EditMode 전체 통과로 지나갔다."""
-        name = self.config.get("playmodeAll", "")
+    def area_mode(self) -> bool:
+        """설정 batch.areaMode가 "changed"일 때만 분야로 좁힌다. 없거나 "all"이면 늘 전체(예전과 같음)."""
+        return self.config.get("areaMode", "all") == "changed"
+
+    def whole(self) -> bool:
+        return self.scope is None or self.scope.areas is None
+
+    def scope_of(self, subs: list[Submission]) -> Scope:
+        """이 묶음이 돌 범위. 바뀐 파일(통합 분기와의 차이)이 모두 어느 분야에 속할 때만 그 분야들의 합.
+        통합 검증(fullWho 이름·통합 분기 자체), 분야 표 없음, 분야 밖 파일, 시험에 닿는 파일 없음은 전체.
+        굽는 묶음에서는 구운 파일(generated)을 보지 않는다: 합친 원본으로 다시 구우므로 원본의 분야를 따른다."""
+        integrate = self.config.get("integrate", "")
+        full_who = {name.lower() for name in self.config.get("fullWho", ["main"])}
+        checks = [s.who for s in subs if s.who.lower() in full_who or (integrate and s.branch in (integrate, f"origin/{integrate}"))]
+        if checks:
+            return Scope(None, f"통합 검증: {', '.join(checks)}")
+        areas = self.config.get("areas") or {}
+        if not areas:
+            return Scope(None, "설정에 분야 표(areas) 없음")
+        reach = tuple(dict.fromkeys([*self.config.get("testedPaths", []), *self.config.get("playmodePaths", ["Assets"])]))
+        files = {f for s in subs for f in changed_files(self.tree, self.base, s)}
+        seen = {f for f in files if f.startswith(reach) or areas_of(f, areas)}
+        if self.bakes(subs):
+            seen = {f for f in seen if not any(fnmatch.fnmatch(f, pattern) for pattern in self.config.get("generated", []))}
+        if not seen:
+            return Scope(None, "분야에 닿는 파일 없음")
+        outside = sorted(f for f in seen if not areas_of(f, areas))
+        if outside:
+            more = f" 외 {len(outside) - OUTSIDE_SHOWN}개" if len(outside) > OUTSIDE_SHOWN else ""
+            return Scope(None, f"분야 밖 파일: {', '.join(outside[:OUTSIDE_SHOWN])}{more}")
+        return Scope([name for name in areas if any(name in areas_of(f, areas) for f in seen)])
+
+    def picked(self) -> list[dict]:
+        return [self.config["areas"][name] for name in self.scope.areas] if not self.whole() else []
+
+    def edit_groups(self, subs: list[Submission]) -> list[str] | None:
+        """EditMode 시험 이름 필터. 고른 분야가 모두 editmode 칸을 가질 때만 그것과 editmodeCommon·분기 필터로 좁힌다. None이면 전체."""
+        picked = self.picked()
+        if not picked or any("editmode" not in area for area in picked):
+            return None
+        names = [*self.config.get("editmodeCommon", []), *(f for area in picked for f in area["editmode"]), *(f for s in subs for f in s.filters)]
+        return list(dict.fromkeys(names))
+
+    def play_plan(self, subs: list[Submission]) -> list[str]:
+        """이름을 안 올려도 돌 PlayMode 시험 이름. 분야만 돌면 그 분야들과 공통(playmodeCommon),
+        전체면 화면·코드가 바뀌었거나 굽는 묶음만 playmodeAll."""
+        whole = self.config.get("playmodeAll", "")
+        if not subs or not whole:
+            return []
+        picked = self.picked()
+        if picked:
+            names = [*self.config.get("playmodeCommon", []), *(test for area in picked for test in area.get("playmode", []))]
+            return list(dict.fromkeys(names))
         paths = tuple(self.config.get("playmodePaths", ["Assets"]))
-        if not subs or not name:
-            return subs
         if not any(s.bake or any(f.startswith(paths) for f in changed_files(self.tree, self.base, s)) for s in subs):
+            return []
+        return [whole]
+
+    def play_all(self, subs: list[Submission], names: list[str]) -> list[Submission]:
+        """화면·코드가 바뀐 묶음은 이름을 안 올려도 PlayMode를 돈다: 분야만 돌면 그 분야와 공통만, 아니면 전체.
+        2026-12-20: 이름을 올린 것만 돌아, 창이 안 열리는 결함이 EditMode 전체 통과로 지나갔다."""
+        if not subs:
             return subs
-        with self.step("시험"):
-            rows = self.editor.run_playmode(name)
-        failed = [(name, "돌지 않음")] if not rows else self.failures(rows)
+        scope = "전체"
+        if not self.whole():
+            scope = f"분야({', '.join(self.scope.areas)}·공통)"
+            ran = {name.lower() for sub in subs for name in sub.playmode}
+            names = [name for name in names if name.lower() not in ran]
+        failed = []
+        for name in names:
+            with self.step("시험"):
+                rows = self.editor.run_playmode(name)
+            failed += [(name, "돌지 않음")] if not rows else self.failures(rows)
         if not failed:
             return subs
         for sub in subs:
-            self.out[sub.who] = Outcome("실패", "PlayMode 전체 실패(누구 것인지 가리지 않음, 통합 분기에 원래 있던 실패일 수 있음)", failed, stage="PlayMode")
-        self.note.append(f"PlayMode 전체 실패 {len(failed)}개")
+            self.out[sub.who] = Outcome("실패", f"PlayMode {scope} 실패(누구 것인지 가리지 않음, 통합 분기에 원래 있던 실패일 수 있음)", failed, stage="PlayMode")
+        self.note.append(f"PlayMode {scope} 실패 {len(failed)}개")
         return []
 
     def play(self, subs: list[Submission]) -> list[Submission]:
@@ -570,8 +669,9 @@ def run_batch(root: Path, tree: Path, base: str, subs: list[Submission], editor:
     from contextlib import nullcontext
     work = Batch(root, tree, base, editor, config, step or (lambda name: nullcontext()), say, pure)
     work.verify(subs)
+    scope = [work.scope.line()] if work.scope else []  # 스위치가 꺼져 있으면 아무것도 덧붙이지 않는다
     for outcome in work.out.values():
-        outcome.note = " / ".join(text for text in [outcome.note, *dict.fromkeys(work.note)] if text)
+        outcome.note = " / ".join(text for text in [*scope, outcome.note, *dict.fromkeys(work.note)] if text)
     return work.out
 
 

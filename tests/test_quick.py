@@ -168,6 +168,16 @@ class QuickTests(unittest.TestCase):
         self.assertEqual((code, skips), (0, [{"T.A.One": 1}]))
         self.assertIn("에디터 1 + 뺀 것 1 = 2", said)
 
+    def test_pool_test_rest_stays_whole_with_the_area_switch_on(self) -> None:
+        groups = []
+        editor = mock.Mock(run_tests=lambda chosen, skip=None: groups.append(chosen) or [batch.TestRow("T.B.Two", "Passed", 0)])
+        self.script(0, (("T.A", "One", "Passed"),))
+        config = {**self.config(), "areaMode": "changed", "areas": {"전투": {"paths": ["Code/"], "editmode": ["Battle"], "playmode": ["P"]}}}
+        with contextlib.redirect_stdout(io.StringIO()), self.heavy():
+            reason = pool_test.quick_first(self.repo, self.repo, "a", config)
+            self.assertEqual(pool_test.run_rest(self.repo, self.repo, editor, config, reason), 0)
+        self.assertEqual(groups, [None], "통합 검증(pool test --rest)은 늘 전체")
+
     def test_pool_test_runs_everything_and_fails_when_quick_fails(self) -> None:
         code, skips, _ = self.after_quick(1, (("T.A", "One", "Passed"),))
         self.assertEqual((code, skips), (1, [None]))
