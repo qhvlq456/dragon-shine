@@ -7,11 +7,13 @@ import contextlib
 import functools
 import io
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 import batch
+import editor_memory
 import heavy
 import lock_file
 import memory
@@ -93,10 +95,23 @@ def lead_batch(root: Path, args: argparse.Namespace, base: str, config: dict) ->
         finally:
             for sub in subs:
                 batch.finish(root, slot, sub, results.get(sub.who) or results.get(riders.get(sub.who, "")) or batch.Outcome("오류", "결과가 없음"))
+            restart_if_big(root, slot)  # 결과는 이미 넘겼다: 자리를 풀기 전에 불어난 에디터를 되돌린다
             with contextlib.redirect_stdout(io.StringIO()):
                 pool_take.free_mine(root, pool_files.BATCH_WHO, slot)
     tell.announce(root, "묶음 검증 끝: " + ", ".join(f"{who} {outcome.status}" for who, outcome in results.items()))
     return True
+
+
+def restart_if_big(root: Path, slot: str) -> None:
+    """묶음 사이에 에디터 메모리가 한도(editors.restartAboveGB)를 넘었으면 닫았다 다시 켠다. 실패해도 묶음 결과는 그대로."""
+    try:
+        limit = editor_memory.limit_gb(root)
+        tree = pool_files.pool_paths(root, slot)[1]
+        told = editor_memory.Restarter(shutil.which("unity") or "unity", tree, say).check(limit, slot)
+    except (settings.SettingError, OSError, subprocess.SubprocessError) as error:
+        told = f"⚠ {slot} 에디터 메모리 확인 못 함: {error}"
+    if told:
+        say(told)
 
 
 def submit_precheck(root: Path, args: argparse.Namespace, cwd: Path, branch: str, sha: str, config: dict) -> str | None:
