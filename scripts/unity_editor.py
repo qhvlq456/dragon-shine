@@ -33,6 +33,9 @@ SYNC_TESTS = True
 BATCH_TESTS = Path(__file__).resolve().parent / "unity" / "BatchTests.cs"
 BLANK_SCENE = ("UnityEditor.SceneManagement.EditorSceneManager.NewScene("
                "UnityEditor.SceneManagement.NewSceneSetup.EmptyScene); return 0;")
+BLANK_MARK = "blank-scene-open"
+BLANK_CHECK = ("var s = UnityEngine.SceneManagement.SceneManager.GetActiveScene(); "
+               f"return s.path == \"\" && s.rootCount == 0 ? \"{BLANK_MARK}\" : \"other\";")
 REFRESH = "UnityEditor.AssetDatabase.Refresh(); return 0;"
 RESOLVE_AND_REFRESH = "UnityEditor.PackageManager.Client.Resolve(); UnityEditor.AssetDatabase.Refresh(); return 0;"
 
@@ -52,14 +55,28 @@ def answer(unity: str, tree: Path, *args: str) -> str:
     return done.stdout if done else ""
 
 
-def open_blank_scene(unity: str, tree: Path) -> str | None:
-    """켜져 있는 에디터에 빈 씬을 저장 없이 연다. 못 열면 이유."""
-    done = ask(unity, tree, "script", "eval", BLANK_SCENE, "--timeout", "120", timeout=150)
-    if done is None:
-        return "에디터가 빈 씬 열기에 답하지 않음(확인 창이 떠 있는지 메인에 알림)"
-    if done.returncode != 0:
-        return f"에디터가 빈 씬을 열지 못함: {(done.stderr or done.stdout).strip()[-200:]}"
-    return None
+def is_blank_scene(unity: str, tree: Path, asking=None) -> bool:
+    """지금 열린 씬이 빈 씬(저장 안 된 새 씬, 객체 0개)인가."""
+    done = (asking or ask)(unity, tree, "script", "eval", BLANK_CHECK, "--timeout", "60", timeout=90)
+    return done is not None and done.returncode == 0 and BLANK_MARK in done.stdout
+
+
+def open_blank_scene(unity: str, tree: Path, asking=None) -> str | None:
+    """켜져 있는 에디터에 빈 씬을 저장 없이 연다. 못 열면 이유.
+
+    명령이 실패로 끝나도 씬은 열린 때가 있다(명령 쪽 텔레메트리 예외 등): 그때는 지금 씬을 물어 빈 씬이면 연 것으로 친다.
+    아니면 한 번 더 열어 본다.
+    """
+    asking = asking or ask
+    told = ""
+    for _ in range(2):
+        done = asking(unity, tree, "script", "eval", BLANK_SCENE, "--timeout", "120", timeout=150)
+        if done is None:
+            return "에디터가 빈 씬 열기에 답하지 않음(확인 창이 떠 있는지 메인에 알림)"
+        if done.returncode == 0 or is_blank_scene(unity, tree, asking):
+            return None
+        told = (done.stderr or done.stdout).strip()[-200:]
+    return f"에디터가 빈 씬을 열지 못함(두 번 시도): {told}"
 
 
 def unity_project(tree: Path) -> bool:
