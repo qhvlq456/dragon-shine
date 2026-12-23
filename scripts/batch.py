@@ -78,7 +78,7 @@ def put(root: Path, sub: Submission) -> tuple[bool, str]:
     """올린다. 같은 이름이 같은 분기를 또 올리면 새 커밋으로 바꾼다. 무엇이 바뀌었는지 말로 돌려준다(#196).
     아직 돌지 않은 다른 분기가 있으면 지우지 않고 올리지도 않는다(False). 받지 않은 앞 결과도 지우지 않는다."""
     name = pool_files.file_of(sub.who)
-    inbox, done = batch_dir(root, "inbox", name), batch_dir(root, "done", name)
+    inbox = batch_dir(root, "inbox", name)
     waiting = json.loads(inbox.read_text(encoding="utf-8")) if inbox.exists() else None
     if waiting and waiting["branch"] != sub.branch:
         return False, (f"아직 돌지 않은 {waiting['branch']} {waiting['sha'][:8]}가 있음. "
@@ -86,9 +86,12 @@ def put(root: Path, sub: Submission) -> tuple[bool, str]:
     said = []
     if waiting and waiting["sha"] != sub.sha:
         said.append(f"아직 돌지 않은 {waiting['sha'][:8]}를 새 커밋으로 바꿈")
-    result = json.loads(done.read_text(encoding="utf-8")) if done.exists() else None
-    if result and result["sha"] != sub.sha:
-        said.append(f"앞서 올린 {result['sha'][:8]}의 결과({result['status']})를 아직 받지 않음")
+    for result in unclaimed(root, sub.who):
+        if result["sha"] != sub.sha:
+            said.append(f"앞서 올린 {result['sha'][:8]}의 결과({result['status']})를 아직 받지 않음(지우지 않고 남겨 둠)")
+    for slot, names in running(root).items():
+        if Path(name).stem in names:
+            said.append(f"{slot}에서 도는 앞 묶음도 그대로 끝까지 돌고 결과는 따로 남음")
     shine_files.write_json(inbox, asdict(sub))
     return True, " · ".join(said)
 
@@ -170,7 +173,7 @@ def finish(root: Path, slot: str, sub: Submission, outcome: Outcome) -> None:
         with shine_files.locked(path):
             commits = [sha for sha in passed_commits(root) if sha != sub.sha] + [sub.sha]
             shine_files.write_json(path, {"commits": commits[-KEEP_PASSED:]})
-    shine_files.write_json(batch_dir(root, "done", pool_files.file_of(sub.who)), {"sha": sub.sha, **asdict(outcome)})
+    put_result(root, sub.who, sub.sha, outcome)
     remember(root, sub, outcome)
     batch_dir(root, "running", slot, pool_files.file_of(sub.who)).unlink(missing_ok=True)
     # 도는 동안 같은 분기·같은 커밋을 또 올렸으면(끊긴 뒤 다시 올림·다른 이름) 다시 돌리지 않고 이 결과를 준다
@@ -179,7 +182,7 @@ def finish(root: Path, slot: str, sub: Submission, outcome: Outcome) -> None:
         if not data or key(data) != key(asdict(sub)):
             continue
         if path.name != pool_files.file_of(sub.who):
-            shine_files.write_json(batch_dir(root, "done", path.name), {"sha": sub.sha, **asdict(outcome)})
+            put_result(root, data["who"], sub.sha, outcome)
             remember(root, Submission(**data), outcome)
         path.unlink(missing_ok=True)
 
@@ -202,14 +205,45 @@ def remember(root: Path, sub: Submission, outcome: Outcome) -> None:
         shine_files.write_json(path, rows[-KEEP_HISTORY:])
 
 
+def done_path(root: Path, who: str, sha: str) -> Path:
+    """결과는 사람·커밋마다 따로 둔다(#196: 한 사람에 한 파일이면 같은 사람의 다음 묶음 결과가 앞 결과를 말없이 덮어,
+    앞 결과를 기다리던 쪽이 끝까지 받지 못했다)."""
+    return batch_dir(root, "done", Path(pool_files.file_of(who)).stem, f"{sha}.json")
+
+
+def put_result(root: Path, who: str, sha: str, outcome: Outcome) -> None:
+    """결과를 남긴다. 옛 자리(사람마다 한 파일)가 비어 있으면 거기에도 쓴다: 고치기 전에 떠서 기다리는 프로그램이 받게."""
+    data = {"sha": sha, **asdict(outcome)}
+    shine_files.write_json(done_path(root, who, sha), data)
+    old = batch_dir(root, "done", pool_files.file_of(who))
+    if not old.exists():
+        shine_files.write_json(old, data)
+
+
+def unclaimed(root: Path, who: str) -> list[dict]:
+    """아직 받지 않은 결과들(옛 모양의 한 파일 결과도 포함)."""
+    name = pool_files.file_of(who)
+    paths = sorted(batch_dir(root, "done", Path(name).stem).glob("*.json")) + [batch_dir(root, "done", name)]
+    found = {}
+    for p in paths:
+        if p.is_file():
+            data = json.loads(p.read_text(encoding="utf-8"))
+            found.setdefault(data["sha"], data)
+    return list(found.values())
+
+
 def take_result(root: Path, who: str, sha: str) -> Outcome | None:
-    path = batch_dir(root, "done", pool_files.file_of(who))
+    path = done_path(root, who, sha)
     if not path.exists():
-        return None
+        path = batch_dir(root, "done", pool_files.file_of(who))  # 고치기 전에 남은 옛 모양
+        if not path.is_file() or json.loads(path.read_text(encoding="utf-8"))["sha"] != sha:
+            return None
     data = json.loads(path.read_text(encoding="utf-8"))
-    if data.pop("sha") != sha:
-        return None
+    data.pop("sha")
     path.unlink()
+    old = batch_dir(root, "done", pool_files.file_of(who))
+    if old.is_file() and json.loads(old.read_text(encoding="utf-8"))["sha"] == sha:
+        old.unlink()
     data["failures"] = [tuple(f) for f in data["failures"]]
     return Outcome(**data)
 

@@ -351,6 +351,31 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(batch.take_result(self.root, "a", "1").failures, [("T.X", "터짐")])
         self.assertIsNone(batch.take_result(self.root, "a", "1"))
 
+    def test_same_lead_next_batch_keeps_the_earlier_result(self) -> None:  # #196
+        first = batch.Submission(who="a", branch="b1", sha="1")
+        batch.put(self.root, first)
+        batch.collect(self.root, "pool_a")
+        second = batch.Submission(who="a", branch="b2", sha="2")
+        ok, said = batch.put(self.root, second)
+        self.assertTrue(ok)
+        self.assertIn("pool_a에서 도는 앞 묶음도 그대로", said)
+        batch.finish(self.root, "pool_a", first, batch.Outcome("실패", failures=[("T.X", "터짐")]))
+        batch.collect(self.root, "pool_b")
+        batch.finish(self.root, "pool_b", second, batch.Outcome("통과"))
+        self.assertEqual(batch.take_result(self.root, "a", "2").status, "통과")
+        self.assertEqual(batch.take_result(self.root, "a", "1").failures, [("T.X", "터짐")], "앞 결과가 덮이지 않음")
+        self.assertEqual(batch.unclaimed(self.root, "a"), [])
+
+    def test_waiter_started_before_the_fix_still_finds_its_result(self) -> None:
+        old = batch.batch_dir(self.root, "done", "a.json")
+        batch.finish(self.root, "pool_a", batch.Submission(who="a", branch="a", sha="1"), batch.Outcome("통과"))
+        self.assertEqual(json.loads(old.read_text(encoding="utf-8"))["sha"], "1", "옛 자리에도 씀")
+        batch.finish(self.root, "pool_a", batch.Submission(who="a", branch="b", sha="2"), batch.Outcome("실패"))
+        self.assertEqual(json.loads(old.read_text(encoding="utf-8"))["sha"], "1", "옛 자리의 앞 결과를 덮지 않음")
+        self.assertEqual(batch.take_result(self.root, "a", "1").status, "통과")
+        self.assertFalse(old.exists(), "받으면 옛 자리도 지움")
+        self.assertEqual(batch.take_result(self.root, "a", "2").status, "실패")
+
     def test_hold_is_exclusive_and_ends_with_the_process(self) -> None:
         path = batch.run_lock(self.root, "pool_a")
         code = ("import sys, pathlib; sys.path.insert(0, sys.argv[1]); import shine_files\n"
