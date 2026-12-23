@@ -72,12 +72,23 @@ class PaneCopies(unittest.TestCase):
         shutil.copytree(ROOT / "pane", self.target)
         self.assertEqual(self.check(), 1)
 
-    def test_link_passes(self):
+    def link(self, source: Path) -> None:
         if sys.platform == "win32":
-            subprocess.run(["cmd", "/c", "mklink", "/J", str(self.target), str(ROOT / "pane")], check=True, capture_output=True)
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(self.target), str(source)], check=True, capture_output=True)
         else:
-            self.target.symlink_to(ROOT / "pane")
+            self.target.symlink_to(source)
+
+    def test_link_passes(self):
+        self.link(ROOT / "pane")
         self.assertEqual(self.check(), 0)
+
+    def test_link_to_another_checkout_of_the_tool_passes(self):
+        other = self.mods / "other-checkout"
+        (other / "pane").mkdir(parents=True)
+        (other / "scripts").mkdir()
+        (other / "scripts" / "shine.py").write_text("", encoding="utf-8")
+        self.link(other / "pane")
+        self.assertEqual(self.check(), 0, "워크트리에서 돌려도 본체 폴더의 pane 연결은 연결이다")
 
 
 class SessionPrograms(unittest.TestCase):

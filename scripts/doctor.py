@@ -153,12 +153,21 @@ def check_link(report: Report, root: Path) -> None:
     )
 
 
+def linked_to_a_checkout(path: Path, original: str) -> bool:
+    """이 폴더의 pane이거나, 같은 도구의 다른 작업 폴더(워크트리)의 pane으로 걸린 연결인가."""
+    real = os.path.normcase(os.path.realpath(path))
+    if real == original:
+        return True
+    linked = real != os.path.normcase(os.path.abspath(path))
+    return linked and (Path(real).parent / "scripts" / "shine.py").is_file()
+
+
 def check_pane_copies(report: Report, mods: Path | None = None) -> None:
     """패널 설치본은 원본 폴더 연결이어야 한다. 복사본이면 원본을 고쳐도 옛 패널이 돈다."""
     mods = mods or Path.home() / ".claude" / "dev-mods"
     original = os.path.normcase(os.path.realpath(SKILL_ROOT / "pane"))
     installed = sorted(mods.glob("*/dragon-shine-planning-pane")) if mods.is_dir() else []
-    copies = [path for path in installed if os.path.normcase(os.path.realpath(path)) != original]
+    copies = [path for path in installed if not linked_to_a_checkout(path, original)]
     for path in copies:
         report.fail(f"패널 설치본이 원본 연결이 아닌 복사본: {path}",
                     f'복사본을 지우고 연결한다: New-Item -ItemType Junction -Path "{path}" -Target "{SKILL_ROOT / "pane"}"')
