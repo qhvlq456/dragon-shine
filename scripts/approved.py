@@ -2,6 +2,8 @@
 
   approved.py --root <확정본 폴더> add <종류>/<id> <파일|폴더> --why "근거"   확정본을 넣는다(있던 것은 휴지통으로)
   approved.py --root <확정본 폴더> retire <종류>/<id>[/<파일>]... --why "근거"  확정본에서 뺀다(파일은 휴지통으로, 근거는 retired.csv에 쌓임)
+  approved.py --root <확정본 폴더> pending <종류>/<id> <파일|폴더> --why "근거"  합격했지만 아직 확정본에 못 올린 것을 pending.csv에 적는다(add 하면 지워짐)
+  approved.py --root <확정본 폴더> latest <종류>/<id>                         본으로 읽을 곳: pending이 있으면 그 폴더, 없으면 확정본
   approved.py --root <확정본 폴더> check                                    빠짐·바뀜·목록에 없는 파일을 찾는다
   approved.py --root <확정본 폴더> is <파일>...                              확정본이 맞는지 내용으로 본다
   approved.py --root <확정본 폴더> sweep <폴더|파일>... [--keep 무늬]... [--do] [--script <폴더>]  확정본이 아닌 것을 보이고, --do면 휴지통으로
@@ -29,6 +31,8 @@ INDEX = "index.csv"
 FIELDS = ["item", "file", "sha256", "why", "date"]
 RETIRED = "retired.csv"
 RETIRED_FIELDS = ["file", "item", "why", "date"]
+PENDING = "pending.csv"  # 합격과 확정본 교체 사이의 틈: 그동안 본으로 읽을 곳(사용자 2026-12-24 옛 전갈이 시안에 10번 넘게 나옴)
+PENDING_FIELDS = ["item", "date", "source", "sha256", "why"]
 TO_TRASH, ALLOW_UNDO, NO_CONFIRM, SILENT, NO_ERROR_UI, WARN_IF_NUKED = 3, 0x40, 0x10, 0x4, 0x400, 0x4000
 
 
@@ -84,9 +88,8 @@ def stacked_why(rows, item, why):
 
 def add(root, item, source, why, discard=trash):
     root, source = Path(root), Path(source)
-    parts = item.split("/")
-    if len(parts) != 2 or any(part in ("", ".", "..") for part in parts):
-        return ["이름은 <종류>/<id> 모양이어야 한다: " + item]
+    if item_problem(item):
+        return [item_problem(item)]
     if not why.strip():
         return ["근거(--why)가 비었다"]
     files = [source] if source.is_file() else sorted(p for p in source.rglob("*") if p.is_file())
@@ -116,6 +119,7 @@ def add(root, item, source, why, discard=trash):
         discard(target)
     fresh.rename(target)
     write_index(root, [row for row in read_index(root) if row["item"] != item] + rows)
+    write_pending(root, [row for row in read_pending(root) if row["item"] != item])
     return []
 
 
@@ -155,6 +159,76 @@ def retire(root, targets, why, discard=trash):
     return []
 
 
+def item_problem(item):
+    parts = item.split("/")
+    if len(parts) != 2 or any(part in ("", ".", "..") for part in parts):
+        return "이름은 <종류>/<id> 모양이어야 한다: " + item
+    return ""
+
+
+def files_of(source):
+    source = Path(source)
+    return [source] if source.is_file() else sorted(p for p in source.rglob("*") if p.is_file())
+
+
+def tree_digest(source):
+    """폴더(또는 파일) 전체 내용의 해시. 이름과 내용이 같으면 같다."""
+    base = Path(source) if Path(source).is_dir() else Path(source).parent
+    whole = hashlib.sha256()
+    for path in files_of(source):
+        whole.update(path.relative_to(base).as_posix().encode() + b"\0" + digest(path).encode())
+    return whole.hexdigest()
+
+
+def read_pending(root):
+    path = Path(root) / PENDING
+    if not path.exists():
+        return []
+    with open(path, encoding="utf-8-sig", newline="") as source:
+        return list(csv.DictReader(source))
+
+
+def write_pending(root, rows):
+    path = Path(root) / PENDING
+    if not rows:
+        if path.exists():
+            path.unlink()  # 빈 표는 남기지 않는다(내용 없는 내가 만든 표라 휴지통 대신 지움)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8-sig", newline="") as target:
+        writer = csv.DictWriter(target, PENDING_FIELDS)
+        writer.writeheader()
+        writer.writerows(sorted(rows, key=lambda row: row["item"]))
+
+
+def pend(root, item, source, why):
+    """합격했지만 확정본에 아직 못 올린 것(게임 그림 push를 기다림)을 적는다. 같은 item은 새 줄로 바뀐다."""
+    source = Path(source).resolve()
+    problem = item_problem(item) or ("" if why.strip() else "근거(--why)가 비었다") or ("" if files_of(source) else f"넣을 파일이 없다: {source}")
+    if problem:
+        return [problem]
+    row = {"item": item, "date": datetime.date.today().isoformat(), "source": source.as_posix(), "sha256": tree_digest(source), "why": why}
+    write_pending(root, [r for r in read_pending(root) if r["item"] != item] + [row])
+    return []
+
+
+def latest(root, item):
+    """본으로 읽을 곳. 합격한 pending이 있으면 그 폴더, 없으면 확정본 폴더."""
+    row = next((r for r in read_pending(root) if r["item"] == item), None)
+    return Path(row["source"]) if row else Path(root) / item
+
+
+def pending_problems(root):
+    problems = []
+    for row in read_pending(root):
+        source = Path(row["source"])
+        if not source.exists():
+            problems.append(f"pending 자리가 없다: {row['item']} {source}")
+        elif tree_digest(source) != row["sha256"]:
+            problems.append(f"pending 합격 뒤 바뀜: {row['item']} {source}")
+    return problems
+
+
 def check(root):
     root, rows = Path(root), read_index(root)
     problems = [f"목록이 없다: {root / INDEX}"] if not rows else []
@@ -168,7 +242,8 @@ def check(root):
             problems.append("실제 그림이 아니라 git LFS 주소표: " + row["file"])
         if not row["why"].strip():
             problems.append("근거 없음: " + row["file"])
-    known = {row["file"] for row in rows} | {INDEX, RETIRED}
+    problems += pending_problems(root)
+    known = {row["file"] for row in rows} | {INDEX, RETIRED, PENDING}
     extra = (p.relative_to(root).as_posix() for p in sorted(root.rglob("*")) if p.is_file())
     return problems + ["목록에 없는 파일: " + name for name in extra if name not in known]
 
@@ -287,7 +362,17 @@ def selftest():
         assert {Path(r["Path"].replace("\\", "/")).suffix.lower() for r in rows} <= PICTURE_EXT
         ps1 = (tmp / "out" / "move.ps1").read_text(encoding="utf-8-sig")
         assert "'.png', '.gif'" in ps1 and "return" in ps1.split("Write-Host \"휴지통으로")[0]
-    print("자기 시험 통과: 그림만 후보, 그 외 8개 제외, move.ps1 멈춤 검사 포함")
+        conf, draft = tmp / "conf", tmp / "draft" / "u"
+        draft.mkdir(parents=True)
+        (draft / "0.png").write_bytes(b"new")
+        assert latest(conf, "k/u") == conf / "k/u"
+        assert pend(conf, "k/u", draft, "합격") == [] and latest(conf, "k/u") == draft.resolve()
+        assert pending_problems(conf) == []
+        (draft / "0.png").write_bytes(b"newer")
+        assert pending_problems(conf) and "바뀜" in pending_problems(conf)[0]
+        assert add(conf, "k/u", draft, "합격", discard=lambda p: None) == []
+        assert latest(conf, "k/u") == conf / "k/u" and not (conf / PENDING).exists()
+    print("자기 시험 통과: 그림만 후보, 그 외 8개 제외, move.ps1 멈춤 검사, pending → add 하면 지워짐")
     return 0
 
 
@@ -333,6 +418,11 @@ def main():
     retiring = commands.add_parser("retire")
     retiring.add_argument("targets", nargs="+")
     retiring.add_argument("--why", required=True)
+    pending = commands.add_parser("pending")
+    pending.add_argument("item")
+    pending.add_argument("source")
+    pending.add_argument("--why", required=True)
+    commands.add_parser("latest").add_argument("item")
     commands.add_parser("check")
     commands.add_parser("is").add_argument("files", nargs="+")
     sweeping = commands.add_parser("sweep")
@@ -359,6 +449,12 @@ def main():
         problems = retire(args.root, args.targets, args.why)
         print("\n".join(problems) or f"뺌: {before - len(read_index(args.root))}개(휴지통으로, 근거는 {RETIRED})")
         tell_game(problems, args.root)
+    elif args.command == "pending":
+        problems = pend(args.root, args.item, args.source, args.why)
+        print("\n".join(problems) or f"적음: {args.item} → {PENDING}(게임 그림 push 때 add 하면 지워짐)")
+    elif args.command == "latest":
+        problems = []
+        print(latest(args.root, args.item).as_posix())
     elif args.command == "check":
         problems = check(args.root)
         print("\n".join(problems) or f"확정본 {len(read_index(args.root))}개 모두 맞음")
