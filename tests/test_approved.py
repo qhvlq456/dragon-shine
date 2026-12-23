@@ -1,3 +1,4 @@
+import json
 import shutil
 import sys
 import tempfile
@@ -91,6 +92,17 @@ class ApprovedTests(unittest.TestCase):
         (folder / "new.png").unlink()
         (folder / "stray.png").write_bytes(b"x")
         self.assertEqual(3, len(approved.check(self.root)))
+
+    def test_game_check_warns_only_when_the_project_check_fails(self):
+        self.assertIn("같은 턴", approved.game_check(self.root), "설정이 없으면 순서 안내")
+        (self.base / "docs").mkdir()
+        config = self.base / "docs" / "shine.config.json"
+        config.write_text(json.dumps({"approved": {"gameCheck": f'"{sys.executable}" -c "print(1)"'}}), encoding="utf-8")
+        self.assertEqual(approved.game_check(self.root), "")
+        config.write_text(json.dumps({"approved": {"gameCheck": f'"{sys.executable}" -c "print(\'missing x\'); exit(1)"'}}), encoding="utf-8")
+        told = approved.game_check(self.root)
+        self.assertIn("push가 막힌다", told)
+        self.assertIn("missing x", told)
 
     def test_reason_and_name_are_required(self):
         self.assertTrue(self.add(self.new, " "))

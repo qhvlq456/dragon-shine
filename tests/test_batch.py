@@ -376,6 +376,16 @@ class InboxTests(unittest.TestCase):
         self.assertFalse(old.exists(), "받으면 옛 자리도 지움")
         self.assertEqual(batch.take_result(self.root, "a", "2").status, "실패")
 
+    def test_stale_old_file_is_replaced_so_an_old_waiter_ends(self) -> None:  # 고치기 전 코드로 기다리던 제출이 안 끝나던 일
+        old = batch.batch_dir(self.root, "done", "a.json")
+        batch.finish(self.root, "pool_a", batch.Submission(who="a", branch="a", sha="0"), batch.Outcome("충돌"))
+        long_ago = time.time() - batch.STALE_SECONDS - 60
+        os.utime(old, (long_ago, long_ago))
+        batch.finish(self.root, "pool_a", batch.Submission(who="a", branch="a", sha="1"), batch.Outcome("통과"))
+        self.assertEqual(json.loads(old.read_text(encoding="utf-8"))["sha"], "1", "아무도 안 받은 옛 결과는 새 결과로")
+        self.assertEqual(batch.take_result(self.root, "a", "1").status, "통과")
+        self.assertFalse(old.exists())
+
     def test_hold_is_exclusive_and_ends_with_the_process(self) -> None:
         path = batch.run_lock(self.root, "pool_a")
         code = ("import sys, pathlib; sys.path.insert(0, sys.argv[1]); import shine_files\n"
