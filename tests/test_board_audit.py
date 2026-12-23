@@ -188,6 +188,33 @@ class AuditTests(BoardCase):
         self.ok("sync", "--no-fetch")
         self.assertEqual(self.item(1)["step"], "합쳐짐", "같은 패치가 들어갔으면 뒤에 파일이 더 바뀌어도 들어간 것")
 
+    def test_pieces_keep_an_item_below_merged_until_all_are_done(self) -> None:
+        self.ok("add", "화면", "버프", "버프 표시", "--piece", "머리 위 버프 줄", "--piece", "상태창 버프 칸")
+        self.assertIn("조각 0/2", self.ok("show"))
+        git(self.root, "checkout", "-q", "mix")
+        self.write("Assets/HeadBuff.cs", "머리 위")
+        self.commit("머리 위 버프 줄\n\n현황판: #1")
+        git(self.root, "checkout", "-q", "main")
+        self.ok("set", "1", "--piece-done", "1")
+        self.ok("sync", "--no-fetch")
+        self.assertEqual(self.item(1)["step"], "만드는 중", "조각 하나가 남으면 합쳐짐이 아님")
+        self.ok("set", "1", "--step", "합쳐짐")  # 손이나 예전 sync가 올려 둔 모양
+        self.assertIn("조각 남음: #1 버프 표시 — 1/2", self.ok("audit"))
+        self.ok("set", "1", "--piece-done", "2", "--step", "만드는 중")
+        self.ok("sync", "--no-fetch")
+        self.assertEqual(self.item(1)["step"], "합쳐짐")
+        self.assertIn("- [x] 상태창 버프 칸", self.item(1)["detail"])
+        self.refused("set", "1", "--piece-done", "3")
+
+    def test_passed_draft_merged_without_a_screen_match_is_warned(self) -> None:
+        self.write("Art/ok.png", "확정")
+        self.commit("확정본")
+        self.ok("add", "화면", "창", "새 창", "--draft", "합격", "--draft-path", "Art/ok.png", "--step", "합쳐짐")
+        self.assertIn("합격했는데 대조 없음", self.ok("audit"))
+        self.ok("set", "1", "--match", "QA/side-by-side.png")
+        self.assertNotIn("합격했는데 대조 없음", self.ok("audit"))
+        self.assertIn("대조: QA/side-by-side.png", self.ok("show", "1"))
+
     def test_audit_and_where_change_nothing(self) -> None:
         self.ok("add", "화면", "창", "새 창")
         before = (self.root / ".shine" / "board.json").read_text(encoding="utf-8")

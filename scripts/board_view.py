@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from board_data import (DONE, DRAFT_FAIL, DRAFT_PASS, DRAFT_WAIT, MERGED, ORDERS, STAGE_STEPS, STEPS, current_stage,
-                        draft_of, order_of)
+                        draft_of, order_of, pieces_left)
 
 BAR_CELLS = 20
 DRAFT_MARKS = {DRAFT_WAIT: "🟨 시안 대기", DRAFT_PASS: "🟩 시안 합격", DRAFT_FAIL: "🟥 시안 반려"}
@@ -41,6 +41,8 @@ def item_line(item: dict) -> str:
     line = f"#{item['id']} {item['title']} — {item['step']}"
     line += f" [피드백 · {item['feedback']}]" if item.get("feedback") else ""
     line += draft_text(item)
+    done, total = pieces_left(item)
+    line += f" · 조각 {done}/{total}" if total else ""
     return line + (f" ⛔ {item['blocked']}" if item.get("blocked") else "")
 
 
@@ -85,4 +87,5 @@ def show(data: dict, only: str = "", owner: str = "") -> None:
 def show_item(item: dict) -> None:
     print(f"{item['area']} › {item['group']} · 순서 {order_of(item)}" + (f" {item['rank']}번" if item.get("rank") else ""))
     print(item_line(item))
-    print("\n".join(text for text in [f"분기: {item['branch']}" if item["branch"] else "", item["detail"], *item["files"]] if text))
+    print("\n".join(text for text in [f"분기: {item['branch']}" if item["branch"] else "", item["detail"], *item["files"],
+                                       *(f"대조: {m}" for m in item.get("match", []))] if text))

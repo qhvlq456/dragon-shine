@@ -13,7 +13,7 @@ from pathlib import Path
 
 import batch
 import settings
-from board_data import DONE, MAKING, MERGED, STEPS, TESTED, Edit, Project, editing, read
+from board_data import DONE, MAKING, MERGED, STEPS, TESTED, Edit, Project, editing, read, unfinished
 from drift import WORKERS
 from gitcmd import git
 
@@ -180,9 +180,11 @@ class History:
         (남은 커밋이 다른 분기에 있으면) 합쳐짐으로 올리지 않는다(2026-12-23: 그림 1커밋만 들어와 합쳐짐이 된 일)."""
         left = self.pending(item) if self.named(item) else []  # 내용 비교는 통합에 꼬리가 있는 번호만(느림)
         if self.named(item) and not left:
-            return MERGED
-        found = [s for s in (self.step(item), self.named_outside(item)) if s and not (left and s == MERGED)]
-        return max(found, key=STEPS.index) if found else ""
+            found = [MERGED]
+        else:
+            found = [s for s in (self.step(item), self.named_outside(item)) if s and not (left and s == MERGED)]
+        best = max(found, key=STEPS.index) if found else ""
+        return MAKING if best == MERGED and unfinished(item) else best  # 안 끝난 조각이 있으면 합쳐짐이 아님
 
 
 def watch_branch(root: Path, item: dict, branch: str) -> None:

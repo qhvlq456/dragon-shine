@@ -12,7 +12,7 @@ from pathlib import Path
 import board_audit
 import board_html
 import board_view
-from board_data import (DONE, DRAFT_PASS, DRAFTS, FEEDBACK_HERE, NO_DRAFT, ORDERS, STAGE_STEPS, STEPS, TODO, BoardError,
+from board_data import (DONE, DRAFT_PASS, DRAFTS, FEEDBACK_HERE, NO_DRAFT, ORDERS, PIECE, STAGE_STEPS, STEPS, TODO, BoardError,
                         Edit, Project, check_area, check_title, draft_of, editing, feedback_stage, find_item, now, read,
                         require)
 from board_git import sync, watch_branch
@@ -46,6 +46,20 @@ def apply_draft(item: dict, args: argparse.Namespace) -> None:
     item["draft"] = {"state": state, "paths": paths}
 
 
+def apply_pieces(item: dict, args: argparse.Namespace) -> None:
+    """조각(완료 조건)을 detail 끝에 체크 줄로 더하고(--piece), k번째를 끝냄으로(--piece-done k)."""
+    detail = item.get("detail", "")
+    for text in args.piece or []:
+        detail = (detail.rstrip() + "\n" if detail.strip() else "") + f"- [ ] {text.strip()}"
+    for number in args.piece_done or []:
+        found = list(PIECE.finditer(detail))
+        if not 1 <= number <= len(found):
+            raise BoardError(f"조각 {number}번이 없음(조각 {len(found)}개)")
+        mark = found[number - 1].start(1)
+        detail = detail[:mark] + "x" + detail[mark + 1:]
+    item["detail"] = detail
+
+
 def apply_fields(edit: Edit, item: dict, args: argparse.Namespace) -> None:
     """add·set이 함께 쓰는 칸 채우기. 안 준 옵션은 건드리지 않는다."""
     for key in ("owner", "blocked", "order"):
@@ -63,6 +77,9 @@ def apply_fields(edit: Edit, item: dict, args: argparse.Namespace) -> None:
     if args.branch is not None:
         watch_branch(edit.root, item, args.branch.strip())
     apply_draft(item, args)
+    apply_pieces(item, args)
+    if args.match is not None:
+        item["match"] = [m.strip() for m in args.match if m.strip()]
     if args.step == DONE and not (args.approved or "").strip():
         raise BoardError('"끝남"은 사용자 승인이 있어야 함: --approved "사용자 날짜, 원문"')
     if args.step:
@@ -220,6 +237,9 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         parser.add_argument("--rank", type=int, help="같은 순서 묶음 안의 순번(작을수록 먼저, 0은 지움)")
         parser.add_argument("--draft", choices=DRAFTS, help="시안 상태: 없음·대기·합격·반려")
         parser.add_argument("--draft-path", action="append", help="시안 경로(대기는 여러 개, 합격은 확정본 하나)")
+        parser.add_argument("--piece", action="append", help="조각(완료 조건) 하나 더하기. 다 끝나야 합쳐짐")
+        parser.add_argument("--piece-done", action="append", type=int, help="k번째 조각 끝냄(1부터)")
+        parser.add_argument("--match", action="append", help="실제 화면 대조 근거: 나란히 캡처 경로 또는 값 파일:줄(여러 번)")
 
     add = actions.add_parser("add")
     add.add_argument("area", help="대분류")

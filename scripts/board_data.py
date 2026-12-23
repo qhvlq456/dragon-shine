@@ -204,6 +204,27 @@ def draft_of(item: dict) -> dict:
     return {"state": draft.get("state") or NO_DRAFT, "paths": list(draft.get("paths") or [])}
 
 
+# 조각(완료 조건): detail의 체크 줄 "- [ ] 글" / "- [x] 글". 조각이 다 끝나야 합쳐짐(사용자 지적 2026-12-23:
+# 머리 위 버프 줄과 상태창 두 조각 중 하나만 들어왔는데 합쳐짐이 됨).
+PIECE = re.compile(r"^\s*[-*]\s*\[([ xX])\]\s*(.+?)\s*$", re.MULTILINE)
+
+
+def pieces_of(item: dict) -> list[tuple[bool, str]]:
+    """조각 목록 (끝났나, 글)."""
+    return [(mark != " ", text) for mark, text in PIECE.findall(item.get("detail", ""))]
+
+
+def pieces_left(item: dict) -> tuple[int, int]:
+    """(끝난 조각 수, 전체 조각 수). 조각이 없으면 (0, 0)."""
+    pieces = pieces_of(item)
+    return sum(done for done, _ in pieces), len(pieces)
+
+
+def unfinished(item: dict) -> bool:
+    done, total = pieces_left(item)
+    return done < total
+
+
 def find_item(data: dict, number: int) -> dict | None:
     return next((i for i in data["items"] if i["id"] == number), None)
 

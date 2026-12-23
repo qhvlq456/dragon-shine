@@ -10,7 +10,7 @@ from collections import Counter
 from pathlib import Path
 
 import plan as plan_doc
-from board_data import DRAFT_FAIL, DRAFT_PASS, DRAFT_WAIT, ORDERS, STEPS, draft_of, order_of
+from board_data import DRAFT_FAIL, DRAFT_PASS, DRAFT_WAIT, ORDERS, STEPS, draft_of, order_of, pieces_left
 
 COLORS = {"할 일": "#666", "만드는 중": "#d9a030", "시험 통과": "#4a90d9", "합쳐짐": "#3aa86b", "끝남": "#2e7d32"}
 STYLE = (
@@ -22,6 +22,7 @@ STYLE = (
     ".card b{font-size:15px}.card.here{outline:2px solid #4a90d9}.later li{font-size:13px;margin:2px 0}"
     ".blk{color:#f88;font-size:12px;margin-left:76px}.legend span{margin-right:10px;font-size:12px}"
     ".dr{display:inline-block;font-size:11px;padding:1px 5px;border-radius:3px;margin-left:6px;color:#111}"
+    ".pc{font-size:11px;color:#aaa;margin-left:6px}"
     ".ord{border-top:1px solid #444;margin-top:14px}"
 )
 DRAFT_STYLE = {DRAFT_WAIT: ("#e0c040", "시안 대기"), DRAFT_PASS: ("#5cc46f", "시안 합격"), DRAFT_FAIL: ("#e06060", "시안 반려")}
@@ -49,9 +50,14 @@ def draft_html(item: dict) -> str:
     return f'<span class="dr" style="background:{color}" title="{where}">{name}</span>'
 
 
+def pieces_html(item: dict) -> str:
+    done, total = pieces_left(item)
+    return f' <span class="pc">조각 {done}/{total}</span>' if total else ""
+
+
 def item_html(item: dict) -> str:
     color = COLORS.get(item["step"], "#555")
-    line = f'<div class="it"><span class="tag" style="background:{color}">{item["step"]}</span>#{item["id"]} {html.escape(item["title"])}{draft_html(item)}</div>'
+    line = f'<div class="it"><span class="tag" style="background:{color}">{item["step"]}</span>#{item["id"]} {html.escape(item["title"])}{draft_html(item)}{pieces_html(item)}</div>'
     if item.get("blocked") and item["step"] != STEPS[-1]:
         line += f'<div class="blk">막힘: {html.escape(item["blocked"])}</div>'
     return line

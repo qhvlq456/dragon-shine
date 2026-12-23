@@ -59,7 +59,7 @@
 | `now "일" --why "이유"` | 지금 하는 한 가지 | `now "041 Red" --why "045 반영됨"` |
 | `log "변화"` | 최근 변화 한 줄 추가 | `log "인벤토리 목업 확정"` |
 | `board show [대분류 또는 번호] [--owner 대장]` | 개발 현황판 보기 | `board show 화면` |
-| `board add 대 중 "소" [--branch …] [--detail …] [--file 그림.png] [--feedback] [--order 병합\|요구\|마일스톤] [--draft 대기 --draft-path 시안]` | 할 일 넣기. `--feedback`은 중간 단계에서 나온 피드백, `--order`는 일 순서 묶음, `--draft`는 시안 칸(합격은 확정본 하나) | `board add 화면 상점 "묶음 상품 표시" --branch feature/shop` |
+| `board add 대 중 "소" [--branch …] [--detail …] [--file 그림.png] [--feedback] [--order 병합\|요구\|마일스톤] [--draft 대기 --draft-path 시안]` | 할 일 넣기. `--feedback`은 중간 단계에서 나온 피드백, `--order`는 일 순서 묶음, `--draft`는 시안 칸(합격은 확정본 하나), `--piece`는 조각(다 끝나야 합쳐짐, 끝내기는 `set N --piece-done k`), `--match`는 실제 화면 대조 근거 | `board add 화면 상점 "묶음 상품 표시" --branch feature/shop` |
 | `board set 번호[,번호] …` | 단계·막힘 고치기. 끝남은 `--approved "사용자 말"` 필요 | `board set 12 --blocked "그림 기다림"` |
 | `board drop 번호 --reason "이유"` | 빼기(기록이 남음) | `board drop 14 --reason "사용자가 빼기로 함"` |
 | `board sync` | 분기를 보고 단계를 저절로 올림(`crew.py pool submit` 끝에도 돎) | `board sync` |

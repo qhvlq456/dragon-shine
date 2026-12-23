@@ -18,7 +18,7 @@ from pathlib import Path
 import drift
 import settings
 from board_data import (DONE, DRAFT_PASS, DRAFT_WAIT, LOG_FILE, MAKING, MERGED, TODO, BoardError, Project, draft_of,
-                        find_item, require)
+                        find_item, pieces_left, require)
 from board_git import ANY_NUMBER, Commit, History, log_commits, same_content, supplemented
 from gitcmd import git
 
@@ -122,7 +122,7 @@ def added_as_merged(root: Path) -> set[int]:
 
 
 def check_steps(root: Path, history: History, data: dict, report: Report) -> None:
-    started, missing, imported, partly = [], [], [], []
+    started, missing, imported, partly, pieces = [], [], [], [], []
     moved = added_as_merged(root)
     history.warm([i for i in data["items"] if i["step"] in (MERGED, DONE)])
     for item in data["items"]:
@@ -139,6 +139,9 @@ def check_steps(root: Path, history: History, data: dict, report: Report) -> Non
                 skip = {data["integrate"], f"origin/{data['integrate']}"}
                 names = sorted({b for c in left for b in branches_with(root, c.sha) if b not in skip})
                 partly.append(f"일부만 합쳐짐: #{item['id']} {item['title']} — 남은 분기 {', '.join(names[:3]) or '?'}(커밋 {len(left)}개)")
+        done, total = pieces_left(item)
+        if item["step"] in (MERGED, DONE) and done < total:
+            pieces.append(f"조각 남음: #{item['id']} {item['title']} — {done}/{total}")
         if item["step"] == MERGED and not evidence_inside(root, history, item):
             outside = history.outside.get(item["id"], [])
             if item["id"] not in moved and not outside:
@@ -151,9 +154,11 @@ def check_steps(root: Path, history: History, data: dict, report: Report) -> Non
                "board where N으로 보고, 아직 안 들어갔으면 board set N --step 만드는 중. sync는 단계를 내리지 않음")
     report.add("②-1 일부만 합쳐짐(같은 번호의 커밋이 다른 분기에 남음)", partly,
                "남은 분기를 합치거나 board set N --step 만드는 중. sync는 남은 커밋이 있으면 합쳐짐으로 올리지 않음")
+    report.add("②-2 조각(완료 조건)이 남았는데 '합쳐짐' 이상", pieces,
+               "남은 조각을 하거나 board set N --step 만드는 중. 끝난 조각은 board set N --piece-done k")
     if imported:
         listed = " ".join(f"#{n}" for n in imported[:30]) + (f" 외 {len(imported) - 30}개" if len(imported) > 30 else "")
-        report.parts[-2][1].insert(0, f"(넣을 때부터 '합쳐짐'인 옛 항목 {len(imported)}개는 근거를 못 찾아도 세지 않음: {listed})")
+        report.parts[-3][1].insert(0, f"(넣을 때부터 '합쳐짐'인 옛 항목 {len(imported)}개는 근거를 못 찾아도 세지 않음: {listed})")
 
 
 def decision_lines(project: Project, data: dict) -> list[str]:
@@ -226,6 +231,8 @@ def check_tails(root: Path, history: History, data: dict, days: int, report: Rep
 def draft_problem(root: Path, integrate: str, item: dict) -> str:
     draft = draft_of(item)
     if draft["state"] == DRAFT_PASS:
+        if item["step"] in (MERGED, DONE) and not item.get("match"):
+            return "합격했는데 대조 없음(실제 화면과 확정본 나란히 캡처나 값 파일:줄을 --match로)"
         if len(draft["paths"]) != 1:
             return f"합격인데 확정본 경로가 {len(draft['paths'])}개(하나여야 함)"
         path = draft["paths"][0]
