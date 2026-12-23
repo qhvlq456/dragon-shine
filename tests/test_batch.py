@@ -137,6 +137,56 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(out["a"].status, "실패")
         self.assertEqual([n for n, _ in out["a"].failures], ["P.Window"])
 
+    def whole_play(self, subs: list, broken) -> tuple[dict, list[str]]:
+        """PlayMode 전체가 broken(트리, 시험 이름)이 참인 시험에서 떨어진다. 돈 이름들도 돌려준다."""
+        config = {**self.CONFIG, "playmodeAll": "Game.Tests", "playmodePaths": ["Assets"]}
+        editor = FakeEditor(self.tree, {"T.One": lambda tree: None})
+        names = []
+
+        def play(name):
+            names.append(name)
+            tests = ["P.Window", "P.Alpha.X", "P.Beta.Y"] if name == "Game.Tests" else [name]
+            return [batch.TestRow(t, "Failed" if broken(self.tree, t) else "Passed", 1, "창이 안 열림") for t in tests]
+
+        editor.run_playmode = play
+        return batch.run_batch(self.repo, self.tree, "main", subs, editor, config), names
+
+    def test_playmode_failure_of_one_branch_fails_only_that_branch(self) -> None:
+        subs = [self.branch("a", "A.cs", "a"), self.branch("b", "B.cs", "b")]
+        out, names = self.whole_play(subs, lambda tree, test: test == "P.Window" and (tree / "Assets" / "B.cs").exists())
+        self.assertEqual([(out[w].status, out[w].stage) for w in "ab"], [("통과", ""), ("실패", "PlayMode")])
+        self.assertEqual([n for n, _ in out["b"].failures], ["P.Window"])
+        self.assertIn("이 분기를 빼면 통과함", out["b"].note)
+        self.assertEqual(names, ["Game.Tests", "P.Window", "P.Window"], "실패한 시험만 다시 돈다")
+        self.assertIn("PlayMode 실패를 가리려고 2번 다시 돎", out["a"].note)
+        files = git(self.repo, "ls-tree", "-r", "--name-only", out["a"].ref).splitlines()
+        self.assertNotIn("Assets/B.cs", files)
+        self.assertIsNone(batch.full_passed(self.repo, self.repo, out["a"].ref, self.CONFIG), "분기를 뺀 결과는 통합 전체 통과로 치지 않음")
+
+    def test_playmode_failure_that_stays_without_any_branch_fails_all(self) -> None:
+        subs = [self.branch("a", "A.cs", "a"), self.branch("b", "B.cs", "b")]
+        out, names = self.whole_play(subs, lambda tree, test: test == "P.Window")
+        self.assertEqual([out[w].status for w in "ab"], ["실패", "실패"])
+        self.assertIn("누구 것인지 가리지 못함", out["a"].note)
+        self.assertIn("PlayMode 실패를 가리려고 2번 다시 돎", out["b"].note)
+        self.assertEqual(len(names), 3)
+
+    def test_playmode_failure_of_one_branch_batch_is_as_before(self) -> None:
+        out, names = self.whole_play([self.branch("a", "A.cs", "a")], lambda tree, test: test == "P.Window")
+        self.assertEqual((out["a"].status, out["a"].stage), ("실패", "PlayMode"))
+        self.assertIn("누구 것인지 가리지 않음", out["a"].note)
+        self.assertNotIn("다시 돎", out["a"].note)
+        self.assertEqual(names, ["Game.Tests"], "다시 돌지 않음")
+
+    def test_playmode_retries_stop_at_the_number_of_branches(self) -> None:
+        # 두 실패가 a·b 필터에 맞아 {a, b}를 먼저 빼 보고, 그 뒤 하나씩: 가능한 4번 가운데 실린 분기 수(3)까지만
+        subs = [self.branch("a", "A.cs", "a", filters=["Alpha"]), self.branch("b", "B.cs", "b", filters=["Beta"]), self.branch("c", "C.cs", "c")]
+        out, names = self.whole_play(subs, lambda tree, test: test in ("P.Alpha.X", "P.Beta.Y"))
+        self.assertEqual([out[w].status for w in "abc"], ["실패"] * 3)
+        self.assertEqual(names.count("Game.Tests"), 1)
+        self.assertEqual(len(names), 1 + 3 * 2, "다시 돌 때마다 실패한 두 시험만")
+        self.assertIn("PlayMode 실패를 가리려고 3번 다시 돎", out["c"].note)
+
     def test_change_outside_playmode_paths_skips_whole_playmode(self) -> None:
         config = {**self.CONFIG, "playmodeAll": "Game.Tests", "playmodePaths": ["Assets/Scripts"]}
         editor = FakeEditor(self.tree, {"T.One": lambda tree: None})
