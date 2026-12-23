@@ -15,7 +15,7 @@ SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "scripts"))
 
 import batch  # noqa: E402
-import board  # noqa: E402
+import board_data as board  # noqa: E402
 import shine  # noqa: E402
 
 LEADS = """# 대장
@@ -39,7 +39,9 @@ def git(cwd: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
-class BoardTests(unittest.TestCase):
+class BoardCase(unittest.TestCase):
+    """임시 저장소 하나에 현황판을 연 상태(통합 분기 mix). 시험은 아래 BoardTests·test_board_audit.py에."""
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.root = Path(self.temp.name).resolve() / "game"
@@ -94,6 +96,24 @@ class BoardTests(unittest.TestCase):
     def history(self) -> list[dict]:
         return [json.loads(line) for line in (self.root / board.LOG_FILE).read_text(encoding="utf-8").splitlines()]
 
+
+    def work_on(self, branch: str) -> str:
+        git(self.root, "checkout", "-q", branch)
+        sha = self.commit(f"{branch} 일")
+        git(self.root, "checkout", "-q", "main")
+        return sha
+
+    def merge_into_mix(self, branch: str) -> None:
+        git(self.root, "checkout", "-q", "mix")
+        git(self.root, "merge", "-q", "--no-ff", "-m", "합침", branch)
+        git(self.root, "checkout", "-q", "main")
+
+    def synced_step(self) -> str:
+        self.ok("sync", "--no-fetch")
+        return self.item()["step"]
+
+
+class BoardTests(BoardCase):
     # ---------- 넣고 고치고 빼기 ----------
     def test_add_set_show_round_trip_and_owner_comes_from_the_lead_table(self) -> None:
         self.ok("add", "화면", "토스트", "알림 모양 통일", "--who", "lead_ui", "--detail", "왜 하는지", "--file", "QA/a.png")
@@ -167,21 +187,6 @@ class BoardTests(unittest.TestCase):
         self.assertFalse((tree / ".shine").exists())
 
     # ---------- 분기로 단계 올리기 ----------
-    def work_on(self, branch: str) -> str:
-        git(self.root, "checkout", "-q", branch)
-        sha = self.commit(f"{branch} 일")
-        git(self.root, "checkout", "-q", "main")
-        return sha
-
-    def merge_into_mix(self, branch: str) -> None:
-        git(self.root, "checkout", "-q", "mix")
-        git(self.root, "merge", "-q", "--no-ff", "-m", "합침", branch)
-        git(self.root, "checkout", "-q", "main")
-
-    def synced_step(self) -> str:
-        self.ok("sync", "--no-fetch")
-        return self.item()["step"]
-
     def test_sync_lifts_the_step_from_branch_to_tested_to_merged(self) -> None:
         git(self.root, "branch", "job", "mix")
         self.ok("add", "화면", "창", "새 창", "--branch", "job")
@@ -250,15 +255,6 @@ class BoardTests(unittest.TestCase):
         git(self.root, "checkout", "-q", "main")
         self.ok("sync", "--no-fetch")
         self.assertEqual(self.item(1)["step"], "합쳐짐", "코드를 바꾼 커밋은 그대로 합쳐짐")
-
-    def test_stale_lists_old_items_with_likely_commits(self) -> None:
-        self.ok("add", "화면", "능력치 탭", "기사 칸을 위로", "--detail", "능력치 탭 윗줄 기사 칸")
-        git(self.root, "checkout", "-q", "mix")
-        self.commit("능력치 탭 맨 윗줄을 3px 올림")
-        git(self.root, "checkout", "-q", "main")
-        out = self.ok("stale", "--days", "0")
-        self.assertIn("#1", out)
-        self.assertIn("능력치 탭 맨 윗줄", out, "비슷한 커밋을 후보로 보여야 함")
 
     def test_sync_never_lowers_a_step(self) -> None:
         git(self.root, "branch", "job", "mix")
