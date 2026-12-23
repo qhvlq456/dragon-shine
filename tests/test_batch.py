@@ -290,6 +290,34 @@ class InboxTests(unittest.TestCase):
         self.assertIn("a 1", said)
         self.assertEqual([(s.branch, s.sha) for s in batch.collect(self.root, "pool_a")], [("a", "1")], "앞 것이 그대로 남음")
 
+    def test_same_branch_and_commit_runs_once_and_everyone_gets_the_result(self) -> None:
+        same = lambda who: batch.Submission(who=who, branch="x", sha="1")  # noqa: E731
+        batch.put(self.root, same("a"))
+        batch.put(self.root, same("b"))
+        batch.put(self.root, self.sub("c"))
+        subs = batch.collect(self.root, "pool_a")
+        runs, riders = batch.unique(subs)
+        self.assertEqual(sorted(s.who for s in runs), ["a", "c"], "같은 분기·커밋은 한 번만 돈다")
+        self.assertEqual(riders, {"b": "a"})
+        batch.put(self.root, same("d"))  # 도는 동안 다른 이름이 같은 것을 올림(끊긴 뒤 다시 올림)
+        batch.put(self.root, same("a"))  # 같은 이름이 같은 것을 또 올림
+        self.assertEqual(batch.ready(self.root), [], "도는 것과 같은 요청은 겹쳐 돌리지 않는다")
+        for sub in subs:
+            batch.finish(self.root, "pool_a", sub, batch.Outcome("통과"))
+        self.assertEqual(list(batch.batch_dir(self.root, "inbox").glob("*.json")), [], "같은 요청은 그 결과로 끝난다")
+        for who in ("a", "b", "c", "d"):
+            self.assertEqual(batch.take_result(self.root, who, "1").status, "통과", who)
+        self.assertEqual(batch.history(self.root, "d")[-1]["status"], "통과")
+
+    def test_inbox_waits_again_when_the_same_request_dies_while_running(self) -> None:
+        same = lambda who: batch.Submission(who=who, branch="x", sha="1")  # noqa: E731
+        batch.put(self.root, same("a"))
+        batch.collect(self.root, "pool_a")
+        batch.put(self.root, same("b"))
+        self.assertEqual(batch.ready(self.root), [])
+        batch.recover(self.root)  # 돌리던 프로그램이 없음
+        self.assertEqual(sorted(p.stem for p in batch.ready(self.root)), ["a", "b"], "죽은 것이 줄로 돌아오면 같이 다시 돈다")
+
     def test_replacing_says_what_was_dropped_and_keeps_the_unread_result(self) -> None:  # #196
         batch.put(self.root, self.sub("a", "1"))
         batch.collect(self.root, "pool_a")

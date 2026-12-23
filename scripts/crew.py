@@ -8,7 +8,8 @@ pure-test                유니티 없는 순수 시험(quickTest, dotnet)을 �
 pool submit              시험은 이걸로: 분기를 올려 두면 다른 분기와 한 묶음으로 합쳐 에디터 한 번으로 시험하고 결과를 준다(batch.py)
 pool take|free|show|leave 자리 직접 잡기(캡처·플레이 확인·측정만). 없으면 대기 줄, 잡고 풀 때 패널 기록. 임대가 끝나면 남이 거둘 수 있다(lease.py)
 pool test                잡은 자리에서 시험하고 저절로 푼다(--keep이면 안 풂)
-pool keep                도구 밖에서 오래 쓸 때 임대를 늘리고 이유를 남김
+pool keep                도구 밖에서 오래 쓸 때 임대를 늘리고 이유를 남김(상한 editors.leaseMaxMinutes를 넘으면 --reason)
+pool run                 올린 submit이 끊겨 줄에 남은 묶음을 이어받아 줄이 빌 때까지 돌림
 pool setup               설정(editors.pool)보다 모자란 자리의 워크트리만 만들고 에디터 켜는 명령을 안내
 heavy -- 명령            무거운 시험을 컴퓨터 전체에서 설정(heavy.slots)만큼만, 스레드·우선순위를 눌러 돌림(heavy.py)
 pool stats               단계별로 걸린 시간의 하루 합(pool_log.py)
@@ -45,7 +46,7 @@ from tell import say  # noqa: E402
 def cmd_pool(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     if getattr(args, "wait_minutes", 0) is None:
-        args.wait_minutes = 240 if args.action == "submit" else 60
+        args.wait_minutes = 240 if args.action in ("submit", "run") else 60
     if args.action == "show":
         return pool_show.show_pool(root, args)
     if args.action == "setup":
@@ -53,6 +54,8 @@ def cmd_pool(args: argparse.Namespace) -> int:
     if args.action == "stats":
         say(pool_log.stats(root, args.day or f"{datetime.now():%Y-%m-%d}"))
         return 0
+    if args.action == "run":
+        return pool_submit.run_queue(root, args)
     if not args.who:
         say("[실패] --who(세션 이름)가 필요합니다")
         return 2
@@ -66,7 +69,7 @@ def cmd_pool(args: argparse.Namespace) -> int:
             return 2
         return pool_test.run_pool_test(root, args.who, args.slots, args.test_args or "", args.branch, args.keep, args.rest)
     if args.action == "keep":
-        return pool_take.keep_mine(root, args.who, args.slots, args.minutes, args.why)
+        return pool_take.keep_mine(root, args.who, args.slots, args.minutes, args.why, args.reason)
     if args.action == "submit":
         return pool_submit.cmd_submit(root, args)
     if args.action == "wait":
@@ -100,14 +103,15 @@ def build_parser() -> argparse.ArgumentParser:
     tree.set_defaults(func=worktree.cmd_worktree)
 
     pool = sub.add_parser("pool")
-    pool.add_argument("action", choices=["submit", "setup", "stats", "take", "free", "show", "leave", "test", "keep", "wait"])
-    pool.add_argument("--wait-minutes", type=float, help="wait·submit: 이 시간 안에 안 되면 끝냄(기본 wait 60분, submit 240분)")
+    pool.add_argument("action", choices=["submit", "setup", "stats", "take", "free", "show", "leave", "test", "keep", "wait", "run"])
+    pool.add_argument("--wait-minutes", type=float, help="wait·submit·run: 이 시간 안에 안 되면 끝냄(기본 wait 60분, submit·run 240분)")
     pool.add_argument("--poll-seconds", type=float, default=30, help="wait: 다시 볼 간격(사람·AI 턴이 아니라 이 스크립트가 봄)")
     pool.add_argument("--test-args", help='test에서 unity test에 넘길 인자, 예: "--mode editor --filter UiFinish,ShopRules"(쉼표로 여러 개, 새로 고침은 한 번)')
     pool.add_argument("--keep", action="store_true", help="test: 끝나도 자리를 풀지 않음(생성물을 옮기거나 이어서 시험할 때)")
     pool.add_argument("--rest", action="store_true", help="test: 유니티 없는 시험(quickTest)을 먼저 돌리고, 통과한 것을 뺀 나머지 EditMode만 에디터에서 돌림. 실패했거나 목록이 없으면 전부")
     pool.add_argument("--minutes", type=int, help="keep: 지금부터 몇 분 더 쓸지")
     pool.add_argument("--why", help="keep: 무엇을 하는지(pool show에 보임)")
+    pool.add_argument("--reason", help="keep: 상한(editors.leaseMaxMinutes, 기본 20분)을 넘겨 잡는 이유. 없으면 상한을 넘는 임대를 막음")
     pool.add_argument("--root", required=True)
     pool.add_argument("--slots", help="앞에서부터 잡음(기본 설정 editors.pool만큼). 저장소 폴더(main)는 현황판 원본이라 기본에서 뺌(2026-12-13), 메인 세션만 --slots main으로 씀")
     pool.add_argument("--who")

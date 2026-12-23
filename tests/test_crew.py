@@ -495,6 +495,38 @@ class PoolTests(WorktreeTests):
             self.assertEqual(pool.runs, ["pool_a"], "죽은 묶음의 자리를 돌려받아 같이 돌린다")
             self.assertEqual(batch.take_result(self.repo, "dead", sha).status, "통과")
 
+    def test_requests_left_by_a_dead_submit_are_picked_up_by_pool_run(self) -> None:
+        with self.batches() as pool:
+            sha = git(self.repo, "rev-parse", "main")
+            for who in ("dead1", "dead2"):
+                batch.put(self.repo, batch.Submission(who, "main", sha))  # 올린 뒤 앱이 다시 켜져 기다림이 끊김
+            self.assertIn("⚠⚠ [기다리는 쪽 없음] dead1, dead2", pool.show())
+            code, out = run("pool", "run", "--root", pool.root, "--wait-minutes", "1", "--poll-seconds", "0.1")
+            self.assertEqual(code, 0, out)
+            self.assertEqual(pool.runs, ["pool_a"], "같은 분기·커밋은 한 번만 돈다")
+            self.assertIn("같이 받음: dead2←dead1", out)
+            for who in ("dead1", "dead2"):
+                self.assertEqual(batch.take_result(self.repo, who, sha).status, "통과")
+            self.assertIn("이어 돌릴 것이 없음", run("pool", "run", "--root", pool.root)[1])
+            self.assertNotIn("기다리는 쪽 없음", pool.show())
+
+    def test_batch_waits_and_says_why_when_every_editor_is_off(self) -> None:
+        with self.batches() as pool:
+            for slot in ("pool_a", "pool_b"):
+                versions = self.repo / ".claude" / "worktrees" / slot / "ProjectSettings"
+                versions.mkdir()
+                (versions / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.0f1\n", encoding="utf-8")
+            code, out = pool.submit("a", "0.02")
+            self.assertEqual((code, pool.runs), (2, []), out)
+            self.assertIn("에디터가 꺼진 자리에는 묶음을 보내지 않음: pool_a 에디터 꺼짐(Temp/UnityLockfile 없음), pool_b 에디터 꺼짐", out)
+            self.assertNotIn("[멈춤]", out)
+            self.assertIn("pool_a: 비어 있음 ⚠ 에디터 꺼짐", pool.show())
+            lockfile = self.repo / ".claude" / "worktrees" / "pool_b" / "Temp" / "UnityLockfile"
+            lockfile.parent.mkdir()
+            lockfile.write_text("", encoding="utf-8")
+            self.assertEqual(pool.submit("a")[0], 0, "켜진 자리로 간다")
+            self.assertEqual(pool.runs, ["pool_b"])
+
     def test_pool_size_comes_from_settings_and_setup_is_repeatable(self) -> None:
         root = str(self.repo)
         trees = self.repo / ".claude" / "worktrees"

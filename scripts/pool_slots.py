@@ -20,6 +20,17 @@ from gitcmd import git, tracked_changes
 from tell import say
 
 USE_WAIT_SECONDS = 10  # 다른 명령이 자리를 잠깐 보는 동안 기다릴 시간
+OUTSIDE = "설정 밖 자리"
+
+
+def outside(root: Path, slot: str) -> bool:
+    """설정(editors.pool)에서 빠진 풀 자리인가. 그런 자리는 새 묶음·임대를 받지 않는다(쓰던 것은 끝까지 둔다)."""
+    return slot != pool_files.MAIN_SLOT and slot not in settings.pool_slots(root)
+
+
+def skipped(reason: str | None) -> bool:
+    """못 잡은 이유가 고장이 아니라 다른 자리로 가면 되는 것인가(사용 중·에디터 꺼짐·설정 밖)."""
+    return reason is not None and (reason == "" or reason.startswith((unity_editor.EDITOR_OFF, OUTSIDE)))
 
 
 def check_out(tree: Path, branch: str) -> str | None:
@@ -40,10 +51,14 @@ def head_mismatch(tree: Path, branch: str) -> str | None:
 
 
 def take_slot(root: Path, slot: str, who: str, branch: str | None) -> str | None:
-    """자리 하나를 잡아 브랜치를 꺼낸다. 잡으면 None, 못 잡으면 이유(빈 문자열 = 이미 사용 중)."""
+    """자리 하나를 잡아 브랜치를 꺼낸다. 잡으면 None, 못 잡으면 이유(빈 문자열 = 이미 사용 중, skipped면 다른 자리로)."""
     lock, tree = pool_files.pool_paths(root, slot)
     if not tree.exists():
         return ""
+    if outside(root, slot):
+        return f"{OUTSIDE}(설정 editors.pool)"
+    if slot != pool_files.MAIN_SLOT and (off := unity_editor.editor_off(tree)):
+        return off
     if slot == pool_files.MAIN_SLOT and tracked_changes(tree):
         return ""
     length = lease.minutes(root)

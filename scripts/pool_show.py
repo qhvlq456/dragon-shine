@@ -15,6 +15,7 @@ import pool_slots
 import pool_submit
 import pool_take
 import settings
+import unity_editor
 from gitcmd import git, tracked_changes
 from tell import say
 
@@ -45,8 +46,20 @@ def lease_state(root: Path, slot: str, who: str, age: float | None) -> str:
                 + (f" ⚠ {lease.minutes(root)}분 넘음 — {who}에게 확인, 안 쓰면 free" if late else ""))
     note = f" · {now.note}" if now.note else ""
     if now.left > 0:
-        return f" · 남은 임대 {now.left:.0f}분{why}{note}"
+        cap = lease.max_minutes(root)
+        over = f" ⚠ 상한 {cap}분 넘는 임대" + (f"(이유: {now.over})" if now.over else "") if now.over_cap(cap) else ""
+        return f" · 남은 임대 {now.left:.0f}분{why}{note}{over}"
     return f" ⚠ 임대 만료 {-now.left:.0f}분 지남(놀고 있음) — 자리가 필요하면 take·wait·submit이 거둠{why}{note}"
+
+
+def long_leases(root: Path, slots: list[str]) -> list[str]:
+    """상한(leaseMaxMinutes)을 넘는 임대가 걸린 자리."""
+    cap, found = lease.max_minutes(root), []
+    for slot in slots:
+        now = lease.read(pool_files.pool_paths(root, slot)[0])
+        if now and now.over_cap(cap):
+            found.append(f"{slot}({pool_slots.holder(root, slot)} 남은 {now.left:.0f}분, 상한 {cap}분" + (f", 이유: {now.over}" if now.over else "") + ")")
+    return found
 
 
 def idle_slots(root: Path, slots: list[str]) -> list[str]:
@@ -59,7 +72,8 @@ def idle_slots(root: Path, slots: list[str]) -> list[str]:
         who = pool_slots.holder(root, slot)
         now = lease.read(lock)
         if not who:
-            idle.append(f"{slot}(비어 있음)")
+            if not unity_editor.editor_off(tree):  # 꺼진 자리는 기다려도 아무도 못 쓴다
+                idle.append(f"{slot}(비어 있음)")
         elif pool_slots.has_lease(slot, who) and now and now.left <= 0 and not slot_used(root, slot):
             idle.append(f"{slot}({who}의 임대 만료)")
     return idle
@@ -79,7 +93,8 @@ def slot_state(root: Path, slot: str) -> str:
     if not tree.exists():
         return "아직 안 만듦(잡을 수 없음)"
     if slot != pool_files.MAIN_SLOT:
-        return "비어 있음"
+        off = unity_editor.editor_off(tree)
+        return f"비어 있음 ⚠ {off} — 묶음·자리를 보내지 않음. 켜려면 unity open \"{tree}\"" if off else "비어 있음"
     if tracked_changes(tree):
         return "메인 작업 중(바뀐 파일 있음)"
     return ("비어 있음 ⚠ 놀고 있음 — 메인 세션이 통합 분기 검증에 쓸 것(--who main --slots main)"
@@ -92,14 +107,22 @@ def show_pool(root: Path, args: argparse.Namespace) -> int:
     for slot in (*slots, *leftovers, pool_files.MAIN_SLOT):
         tree = pool_files.pool_paths(root, slot)[1]
         head = git(tree, "log", "-1", "--format=%h %s").stdout.strip() if tree.exists() else "pool setup으로 만들 것"
-        outside = "설정 밖, 남은 자리 — " if slot in leftovers else ""
-        say(f"[풀] {slot}: {outside}{slot_state(root, slot)} | {head}")
+        if slot in leftovers:
+            say(f"[풀] {slot}: 설정 밖, 남은 자리 — {slot_state(root, slot)} · 새 묶음·임대를 받지 않음(쓰던 것은 끝까지, 다 쓰면 free) | {head}")
+        else:
+            say(f"[풀] {slot}: {slot_state(root, slot)} | {head}")
     say("[대기 줄] " + (" → ".join(w for w, _ in pool_files.read_queue(root)) or "없음"))
     if now := batch.running(root):
         say("[묶음 도는 중] " + ", ".join(f"{slot}({', '.join(names)})" for slot, names in now.items()))
     if lost := pool_health.left_behind(batch.batch_dir(root, "asking")):
         say(f"⚠⚠ [올리다 끊김] {', '.join(lost)} ← 그 세션이 결과를 못 받음. 같은 명령을 다시 부르게 할 것")
     names = [path.stem for path in batch.batch_dir(root, "inbox").glob("*.json")]
+    if alone := pool_health.unattended(batch.batch_dir(root, "asking"), names):
+        say(f"⚠⚠ [기다리는 쪽 없음] {', '.join(alone)} ← 올린 프로그램이 끊겼거나 --no-wait. "
+            f"아무 submit이나 crew.py pool run --root \"{root}\"가 이어받아 돌림")
+    waiting = list(dict.fromkeys([w for w, _ in pool_files.read_queue(root)] + names))
+    if waiting and (long := long_leases(root, [*slots, *leftovers])):
+        say(f"⚠⚠ [임대 상한 넘음] {', '.join(long)} ← 기다림: {', '.join(waiting)}. 잡은 쪽에 다 쓰면 바로 free하라고 알릴 것")
     idle = idle_slots(root, slots)
     if idle and (names or pool_files.read_queue(root)):
         wanting = list(dict.fromkeys([w for w, _ in pool_files.read_queue(root) if w != pool_files.BATCH_WHO] + names))

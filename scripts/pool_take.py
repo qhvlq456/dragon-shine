@@ -43,6 +43,8 @@ def why_waiting(root: Path, slots: list[str], who: str) -> str:
             reasons.append(f"{slot} 아직 안 만듦")
         elif lock.exists():
             reasons.append(f"{slot} 사용 중({lock_file.read(lock)[0]})")
+        elif slot != pool_files.MAIN_SLOT and (off := unity_editor.editor_off(tree)):
+            reasons.append(f"{slot} {off}")
         elif slot == pool_files.MAIN_SLOT and (changed := tracked_changes(tree)):
             reasons.append(f"main에 커밋 안 한 파일 {changed}개가 있음(커밋하거나 되돌리면 잡음)")
     waiting = [w for w, _ in pool_files.read_queue(root)]
@@ -92,7 +94,9 @@ def take_pool(root: Path, args: argparse.Namespace) -> tuple[int, str]:
                     say(f"[실패] {wrong}")
                     return 1, ""
                 lock.with_suffix(".branch").write_text(args.branch, encoding="utf-8")
-            if pool_slots.has_lease(slot, args.who):
+            if pool_slots.outside(root, slot):
+                say(f"[풀] {slot}은 설정 밖 자리라 임대를 늘리지 않음. 다 쓰면 바로 free")
+            elif pool_slots.has_lease(slot, args.who):
                 lease.renew(lock, lease.minutes(root))
             say(f"[풀] {args.who}는 이미 {slot}을 잡고 있습니다. 거기서 테스트: {tree} (끝나면 crew.py pool free --who {args.who})")
             return 0, slot
@@ -111,12 +115,16 @@ def take_pool(root: Path, args: argparse.Namespace) -> tuple[int, str]:
         return 1, ""
     # 빈 자리부터. 하나도 없을 때만 임대가 끝난 자리를 거둬 잡는다.
     # 한 자리에서 분기를 못 꺼내도 다음 자리를 써 본다(깨진 자리 하나가 모두를 세우지 않게, 2026-12-21).
+    # 에디터가 꺼진 자리·설정 밖 자리는 고장으로 치지 않고 다른 자리로 간다(2026-12-23).
     broken: dict[str, str] = {}
+    off: dict[str, str] = {}
     for slot, idle in itertools.chain(((s, False) for s in slots), ((s, True) for s in slots)):
-        if slot in broken or (idle and not pool_slots.reclaim(root, slot, args.who)):
+        if slot in broken or slot in off or (idle and not pool_slots.reclaim(root, slot, args.who)):
             continue
         reason = pool_slots.take_slot(root, slot, args.who, args.branch)
-        if reason == "":
+        if pool_slots.skipped(reason):
+            if reason:
+                off[slot] = reason
             continue
         if reason:
             say(f"[실패] {slot}: {reason}")
@@ -136,6 +144,9 @@ def take_pool(root: Path, args: argparse.Namespace) -> tuple[int, str]:
     if broken:
         return 1, ""
     reason = why_waiting(root, slots, args.who)
+    reason = ", ".join([reason, *(f"{s} {r}" for s, r in off.items() if f"{s} {r}" not in reason)]).strip(", ")
+    if off and len(off) == len(slots):
+        reason += ". 모든 자리의 에디터가 꺼져 있어 켜질 때까지 기다림(unity open으로 켤 것)"
     if main_only:
         say(f"[대기] {reason}. 메인 자리는 줄이 없으니 pool wait로 기다릴 것")
         return 1, ""
@@ -190,18 +201,29 @@ def free_mine(root: Path, who: str, only: str | None) -> int:
     return 0
 
 
-def keep_mine(root: Path, who: str, only: str | None, minutes: int | None, why: str | None) -> int:
+def keep_mine(root: Path, who: str, only: str | None, minutes: int | None, why: str | None, reason: str | None = None) -> int:
     if not why or not why.strip() or minutes is None or not 1 <= minutes <= lease.MAX_KEEP_MINUTES:
         say(f'[실패] pool keep --minutes <1~{lease.MAX_KEEP_MINUTES}> --why "<무엇을 하는지>"가 필요합니다')
         return 2
+    cap = lease.max_minutes(root)
+    over = " ".join((reason or "").split())
+    if minutes > cap and not over:
+        # 2026-12-23: 한 세션이 60분을 잡아 뒤 묶음 넷이 기다렸다
+        say(f'[막음] 상한 {cap}분(설정 editors.leaseMaxMinutes)을 넘는 임대는 --reason "<왜 {cap}분으로 모자란지>"가 있어야 함. '
+            "시험만이면 자리를 풀고 pool submit")
+        return 2
     for slot in pool_slots.my_slots(root, who, only)[:1]:
+        if pool_slots.outside(root, slot):
+            say(f"[막음] {slot}은 설정 밖 자리라 임대를 늘리지 않음. 다 쓰면 바로 pool free")
+            return 1
         with pool_slots.use_slot(root, slot, who) as problem:
             if not problem:
-                lease.write(pool_files.pool_paths(root, slot)[0], minutes, " ".join(why.split()))
+                lease.write(pool_files.pool_paths(root, slot)[0], minutes, " ".join(why.split()), over=over if minutes > cap else "")
         if problem:
             say(f"[실패] {problem}")
             return 1
-        say(f"[풀] {slot}: {who}의 임대를 지금부터 {minutes}분으로({why}). 먼저 끝나면 바로 pool free")
+        say(f"[풀] {slot}: {who}의 임대를 지금부터 {minutes}분으로({why})" + (f", 상한 {cap}분 넘음: {over}" if minutes > cap else "")
+            + ". 먼저 끝나면 바로 pool free")
         return 0
     say(f"[실패] {who}가 잡은 자리가 없습니다(먼저 pool take)")
     tell_reclaimed(root, who)

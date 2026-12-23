@@ -23,6 +23,7 @@ from gitcmd import git, must
 LEASE_MINUTES = 20  # 설정이 없을 때. 시험 한 번(새로 고침·EditMode·씬)이 보통 10~15분
 AFTER_TEST_MINUTES = 5
 MAX_KEEP_MINUTES = 24 * 60
+LEASE_CAP_MINUTES = 20  # 설정이 없을 때 pool keep이 이유(--reason) 없이 잡을 수 있는 가장 긴 임대
 
 
 def minutes(root: Path) -> int:
@@ -33,12 +34,17 @@ def after_test_minutes(root: Path) -> int:
     return settings.count(root, "editors", "leaseAfterTestMinutes", AFTER_TEST_MINUTES)
 
 
+def max_minutes(root: Path) -> int:
+    return settings.count(root, "editors", "leaseMaxMinutes", LEASE_CAP_MINUTES)
+
+
 # ---------- 임대 ----------
 @dataclass
 class Lease:
     until: datetime
     why: str = ""  # 잡은 쪽이 길게 쓰는 이유(pool keep)
     note: str = ""  # 도구가 적는 말(거두기를 미룬 이유, 옮길 생성물)
+    over: str = ""  # 상한(leaseMaxMinutes)을 넘겨 잡은 이유(pool keep --reason)
 
     @property
     def left(self) -> float:
@@ -49,6 +55,10 @@ class Lease:
     def kept(self) -> bool:
         return bool(self.why) and self.left > 0
 
+    def over_cap(self, cap: int) -> bool:
+        """아직 남은 임대가 상한을 넘는가(이유를 대고 길게 잡았거나 남은 시간이 상한보다 김)."""
+        return self.left > 0 and (bool(self.over) or self.left > cap)
+
 
 def read(lock: Path) -> Lease | None:
     """이 잠금의 임대. 옛 도구가 잡았거나 앞사람의 임대가 남은 것이면 None."""
@@ -56,14 +66,14 @@ def read(lock: Path) -> Lease | None:
         data = json.loads(lock.with_suffix(".lease").read_text(encoding="utf-8"))
         if data["lock"] != lock.read_text(encoding="utf-8"):
             return None
-        return Lease(datetime.fromisoformat(data["until"]), data["why"], data["note"])
+        return Lease(datetime.fromisoformat(data["until"]), data["why"], data["note"], data.get("over", ""))
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
-def write(lock: Path, length: float, why: str = "", note: str = "") -> Lease:
+def write(lock: Path, length: float, why: str = "", note: str = "", over: str = "") -> Lease:
     """지금부터 length분. using 안에서 부른다."""
-    lease = Lease(lock_file.now() + timedelta(minutes=length), why, note)
+    lease = Lease(lock_file.now() + timedelta(minutes=length), why, note, over)
     shine_files.write_json(lock.with_suffix(".lease"), {**asdict(lease), "until": lease.until.isoformat(), "lock": lock.read_text(encoding="utf-8")})
     return lease
 
@@ -72,7 +82,7 @@ def renew(lock: Path, length: float) -> Lease:
     """도구로 썼으니 다시 length분. pool keep으로 더 길게 잡아 둔 것은 줄이지 않는다."""
     old = read(lock)
     if old and old.kept:
-        return write(lock, max(old.left, length), old.why)
+        return write(lock, max(old.left, length), old.why, over=old.over)
     return write(lock, length)
 
 

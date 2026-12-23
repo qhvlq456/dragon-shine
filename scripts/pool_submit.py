@@ -79,18 +79,20 @@ def lead_batch(root: Path, args: argparse.Namespace, base: str, config: dict) ->
             if not held.enter_context(shine_files.hold(batch.run_lock(root, slot), wait=LOCK_GAP_SECONDS)):
                 raise RuntimeError(f"{slot}을 잡았는데 앞 묶음이 아직 돌고 있음")
             subs, results = batch.collect(root, slot), {}
+        runs, riders = batch.unique(subs)
         try:
-            say(f"[묶음] {slot}에서 {len(subs)}개 시작: {', '.join(s.who for s in subs)}")
+            say(f"[묶음] {slot}에서 {len(runs)}개 시작: {', '.join(s.who for s in runs)}"
+                + (" (같은 분기·커밋이라 같이 받음: " + ", ".join(f"{a}←{b}" for a, b in riders.items()) + ")" if riders else ""))
             sys.stdout.flush()
             editor = unity_editor.UnityEditor(shutil.which("unity") or "unity", root, slot)
             pure = functools.partial(pure_test.quick_test, root, editor.tree, config=config, who=pool_files.BATCH_WHO, baked=True)
-            results = batch.run_batch(root, editor.tree, base, subs, editor, config, editor.timer, say, pure)
+            results = batch.run_batch(root, editor.tree, base, runs, editor, config, editor.timer, say, pure)
         except Exception as error:  # 한 묶음이 깨져도 자리와 올린 세션을 붙잡아 두지 않는다
             say(f"[실패] 묶음이 멈춤: {error}")
             results = {s.who: batch.Outcome("오류", f"묶음이 멈춤: {error}") for s in subs}
         finally:
             for sub in subs:
-                batch.finish(root, slot, sub, results.get(sub.who) or batch.Outcome("오류", "결과가 없음"))
+                batch.finish(root, slot, sub, results.get(sub.who) or results.get(riders.get(sub.who, "")) or batch.Outcome("오류", "결과가 없음"))
             with contextlib.redirect_stdout(io.StringIO()):
                 pool_take.free_mine(root, pool_files.BATCH_WHO, slot)
     tell.announce(root, "묶음 검증 끝: " + ", ".join(f"{who} {outcome.status}" for who, outcome in results.items()))
@@ -171,6 +173,25 @@ def submit(root: Path, args: argparse.Namespace) -> int:
     return 0 if done.status == "통과" else 1
 
 
+def editors_off(root: Path) -> str:
+    """설정 자리 가운데 비었는데 에디터가 꺼진 자리와 이유. 없으면 빈 글."""
+    off = []
+    for slot in settings.pool_slots(root):
+        lock, tree = pool_files.pool_paths(root, slot)
+        if tree.exists() and not lock.exists() and (why := unity_editor.editor_off(tree)):
+            off.append(f"{slot} {why}")
+    return ", ".join(off)
+
+
+def say_off(root: Path, who: str, told: str) -> str:
+    """꺼진 에디터가 바뀌었으면 알린다. 이번에 본 것을 돌려준다."""
+    off = editors_off(root)
+    if off and off != told:
+        say(f"[대기] 에디터가 꺼진 자리에는 묶음을 보내지 않음: {off}. 켜면(unity open) 이어서 돎")
+        tell.announce(root, f"⚠ 풀: {who}의 묶음이 기다림 — {off}")
+    return off
+
+
 def busy_minutes(root: Path) -> dict[str, float]:
     """묶음이 도는 자리마다 몇 분째인지."""
     return {slot: lock_file.age_minutes(lock_file.read(pool_files.pool_paths(root, slot)[0])[1]) or 0 for slot in batch.running(root)}
@@ -180,6 +201,7 @@ def wait_result(root: Path, args: argparse.Namespace, sha: str, base: str, confi
     """결과를 기다린다. 내 것이 아직 안 돌고 빈 자리가 있으면 내가 묶음을 돌린다."""
     deadline = time.monotonic() + args.wait_minutes * 60
     watch = pool_health.StallWatch()
+    told = ""
     while time.monotonic() < deadline:
         done = batch.take_result(root, args.who, sha)
         if done:
@@ -187,7 +209,10 @@ def wait_result(root: Path, args: argparse.Namespace, sha: str, base: str, confi
         if lead_batch(root, args, base, config):
             watch.reset()
         else:
-            idle = [] if batch.running(root) else [s for s in settings.pool_slots(root) if not pool_files.pool_paths(root, s)[0].exists()]
+            told = say_off(root, args.who, told)
+            # 에디터가 꺼진 자리는 놀고 있는 것이 아니다(묶음을 보내지 않으니 멈춤으로 치지 않는다)
+            idle = [] if batch.running(root) else [s for s in settings.pool_slots(root) if not pool_files.pool_paths(root, s)[0].exists()
+                                                   and not unity_editor.editor_off(pool_files.pool_paths(root, s)[1])]
             stalled = watch.check(idle, time.monotonic()) or pool_health.too_long(busy_minutes(root))
             if stalled:
                 tell.announce(root, f"⚠⚠ {args.who}: {stalled}")
@@ -195,3 +220,32 @@ def wait_result(root: Path, args: argparse.Namespace, sha: str, base: str, confi
             pool_take.warn_long_holds(root)
             time.sleep(args.poll_seconds)
     return None
+
+
+def run_queue(root: Path, args: argparse.Namespace) -> int:
+    """줄(inbox)에 남은 것을 이어받아 줄이 빌 때까지 돌린다(crew.py pool run).
+    올린 pool submit이 끊겨도(앱 재시작 등) 올린 것은 줄 파일에 남는다. 그것을 돌릴 기다림이 없을 때 부른다.
+    2026-12-23: 앱이 다시 켜지며 submit 다섯이 끊겨 각자 손으로 다시 올렸다."""
+    config = settings.batch(root, settings.source(root))
+    if not config.get("integrate"):
+        say('[실패] 통합 분기 설정에 "batch": {"integrate": "<통합 분기>"}가 없음')
+        return 1
+    base = f"origin/{settings.integrate(root, config['integrate'])}"
+    config = settings.batch(root, base) or config
+    deadline = time.monotonic() + args.wait_minutes * 60
+    ran, told = 0, ""
+    while True:
+        if not batch.ready(root):
+            say(f"[묶음] 줄에 남은 것을 {ran}번에 나눠 돌림" if ran else "[묶음] 이어 돌릴 것이 없음(줄이 비었거나 모두 도는 중)")
+            return 0
+        if lead_batch(root, args, base, config):
+            ran += 1
+            continue
+        if time.monotonic() >= deadline:
+            say(f"[대기] {args.wait_minutes:.0f}분 안에 자리가 나지 않음. 올린 것은 줄에 그대로 남음")
+            return 2
+        why = editors_off(root) or why_not_together(root) or "빈 자리가 없음"
+        if why != told:
+            say(f"[대기] {why}")
+            told = why
+        time.sleep(args.poll_seconds)

@@ -20,6 +20,9 @@ from gitcmd import clipped
 from tell import say
 
 COMPILE_WAIT_SECONDS = 900
+SILENT_SECONDS = 90  # 컴파일을 기다리다 에디터가 이만큼 답하지 않으면 에디터가 살아 있는지 본다
+EDITOR_OFF = "에디터 꺼짐"
+LOCKFILE = Path("Temp") / "UnityLockfile"  # 에디터가 프로젝트를 여는 동안 있는 파일
 COMPILE_POLL_SECONDS = 3
 COMPILE_START_SECONDS = 5  # 새로 고침 뒤 컴파일이 시작될 틈
 RESOLVE_START_SECONDS = 10  # 패키지 목록을 다시 읽을 때
@@ -59,11 +62,28 @@ def open_blank_scene(unity: str, tree: Path) -> str | None:
     return None
 
 
+def unity_project(tree: Path) -> bool:
+    return (tree / "ProjectSettings" / "ProjectVersion.txt").is_file()
+
+
+def editor_off(tree: Path) -> str:
+    """유니티 프로젝트 폴더인데 에디터가 붙어 있지 않으면 이유(EDITOR_OFF로 시작). 붙어 있거나 유니티 프로젝트가 아니면 빈 글.
+    2026-12-23: 에디터가 안 열린 자리를 '비어 있음'으로 보고 묶음을 세 번 보내 매번 15분 컴파일 시간 초과가 났다."""
+    if unity_project(tree) and not (tree / LOCKFILE).exists():
+        return f"{EDITOR_OFF}({LOCKFILE.as_posix()} 없음)"
+    return ""
+
+
+def pool_tree(tree: Path) -> bool:
+    """풀 자리 폴더인가. 풀 자리는 에디터가 늘 켜져 있어야 한다(메인 자리는 꺼져 있어도 된다)."""
+    return re.fullmatch(r"pool_[a-z]", tree.name) is not None
+
+
 def blank_editor_scene(tree: Path) -> str | None:
     """브랜치를 바꾸기 전에 그 폴더의 에디터에 빈 씬을 연다. 못 열면 이유(그때는 브랜치를 바꾸지 않는다).
     열린 씬 파일이 밖에서 바뀌면 에디터가 확인 창을 띄워 멈추기 때문이다(2026-12-12 pool_a).
     2026-12-13: 에디터가 바빠 30초 안에 답하지 않으면 그냥 넘어가 브랜치를 바꿨고, main·pool_a가 확인 창에 멈췄다.
-    그 폴더에 켜진 에디터가 없으면 넘어간다.
+    그 폴더에 켜진 에디터가 없으면 넘어간다. 풀 자리는 넘어가지 않고 EDITOR_OFF로 시작하는 이유를 준다(2026-12-23).
     2026-12-13: 에디터 셋이 켜져 있으면 unity status가 30초 가까이 걸려 자리 잡기가 실패했다. 90초까지 기다린다.
     2026-12-15: 굽기가 도는 동안 92초 걸려 빈 자리 잡기가 세 번 실패했다. 180초까지 기다린다."""
     unity = shutil.which("unity")
@@ -72,6 +92,8 @@ def blank_editor_scene(tree: Path) -> str | None:
     opened = editor_open(unity, tree)
     if opened is None:
         return "unity status가 답하지 않음"
+    if not opened and pool_tree(tree) and unity_project(tree):
+        return f"{EDITOR_OFF}(unity status에 이 폴더의 에디터가 없음)"
     return open_blank_scene(unity, tree) if opened else None
 
 
@@ -142,6 +164,9 @@ def refresh_and_compile(unity: str, tree: Path, resolve: bool = False, timer=no_
     """브랜치를 꺼낸 뒤 에디터가 새 파일을 읽고 컴파일을 끝낼 때까지 기다린다. 실패면 이유.
     2026-12-13: 새로 고침 없이 테스트를 보내 옛 코드로 돌아 1,508개 중 393개가 '실패'로 나왔다(메인 자리).
     2026-12-14: 코드를 --code 없이 넘겨 eval이 도움말만 찍고 새로 고침이 안 됐다."""
+    off = editor_off(tree)
+    if off:
+        return f"에디터에 새로 고침을 보내지 않음: {off}"
     with timer("새로 고침"):
         if ask(unity, tree, "script", "eval", "--code", refresh_code(resolve), "--timeout", "600", timeout=660) is None:
             return "에디터가 새로 고침에 답하지 않음"
@@ -151,14 +176,28 @@ def refresh_and_compile(unity: str, tree: Path, resolve: bool = False, timer=no_
 
 
 def wait_compiled(unity: str, tree: Path) -> str | None:
-    """컴파일이 끝날 때까지 기다린다. 실패면 이유."""
+    """컴파일이 끝날 때까지 기다린다. 실패면 이유.
+    에디터가 답하는 동안은(컴파일 중이라도) 끝까지 기다리고, 답이 없을 때 에디터가 꺼졌으면 바로 멈춘다.
+    2026-12-23: 에디터가 없는 자리에서 15분을 다 기다린 뒤에야 실패했다."""
     deadline = time.monotonic() + COMPILE_WAIT_SECONDS
+    heard = time.monotonic()
     while time.monotonic() < deadline:
         out = answer(unity, tree, "console", "status")
-        if '"compilationFailed":true' in out and '"compiling":false' in out:
-            return "컴파일 실패(console get --level error로 오류 확인)"
-        if '"compiling":false' in out:
-            return None
+        if '"compiling"' in out:
+            heard = time.monotonic()
+            if '"compilationFailed":true' in out and '"compiling":false' in out:
+                return "컴파일 실패(console get --level error로 오류 확인)"
+            if '"compiling":false' in out:
+                return None
+        else:
+            gone = editor_off(tree)
+            if not gone and time.monotonic() - heard >= SILENT_SECONDS:
+                opened = editor_open(unity, tree)
+                if opened is False:
+                    gone = "unity status에 이 폴더의 에디터가 없음(에디터 프로세스 없음)"
+                heard = time.monotonic()  # 살아 있거나 모르면 한 번 더 기다린다
+            if gone:
+                return f"에디터가 답하지 않아 컴파일을 기다리지 않음: {gone}"
         time.sleep(COMPILE_POLL_SECONDS)
     return f"{COMPILE_WAIT_SECONDS // 60}분 안에 컴파일이 끝나지 않음"
 

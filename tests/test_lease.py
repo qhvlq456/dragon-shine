@@ -28,6 +28,7 @@ import tell
 import unity_editor
 
 BRANCH = "claude/nice-hellman-1d0883"
+EDITOR_OPEN = unity_editor.editor_open  # 바꿔 끼우기 전의 진짜
 
 
 class LeaseTests(test_crew.WorktreeTests):
@@ -221,7 +222,8 @@ class LeaseTests(test_crew.WorktreeTests):
         self.assertEqual(self.pool("keep", "a", "--minutes", "60")[0], 2, "이유 없이는 못 늘린다")
         self.assertEqual(self.pool("keep", "a", "--minutes", "0", "--why", "확인")[0], 2)
         self.assertEqual(self.pool("keep", "b", "--minutes", "60", "--why", "확인")[0], 1, "남의 자리는 못 늘린다")
-        self.assertEqual(self.pool("keep", "a", "--minutes", "60", "--why", "사용자 확인")[0], 0)
+        self.assertEqual(self.pool("keep", "a", "--minutes", "60", "--why", "사용자 확인")[0], 2, "상한(20분)을 넘으면 --reason이 있어야 한다")
+        self.assertEqual(self.pool("keep", "a", "--minutes", "60", "--why", "사용자 확인", "--reason", "사용자가 돌아와 볼 때까지")[0], 0)
         self.later(50)
         self.assertIn("남은 임대 10분 · 이유: 사용자 확인", self.line())
         self.assertEqual(self.pool("take", "b")[0], 1)
@@ -229,6 +231,72 @@ class LeaseTests(test_crew.WorktreeTests):
         self.assertEqual(self.holder(), "a", "이유를 대고 잡아 둔 자리는 시험이 끝나도 풀지 않는다")
         self.later(21)
         self.assertEqual(self.pool("take", "b")[0], 0)
+
+    def test_keep_over_the_cap_needs_a_reason_and_show_warns_the_queue(self) -> None:
+        self.pool("take")
+        self.assertEqual(self.pool("keep", "a", "--minutes", "20", "--why", "캡처")[0], 0, "상한까지는 이유(--why)만으로")
+        self.assertNotIn("상한", self.line())
+        code, out = self.pool("keep", "a", "--minutes", "21", "--why", "캡처")
+        self.assertEqual(code, 2)
+        self.assertIn("editors.leaseMaxMinutes", out)
+        self.assertEqual(self.pool("keep", "a", "--minutes", "60", "--why", "캡처", "--reason", "긴 측정")[0], 0)
+        self.assertIn("⚠ 상한 20분 넘는 임대(이유: 긴 측정)", self.line())
+        self.assertNotIn("[임대 상한 넘음]", self.pool("show")[1], "기다리는 쪽이 없으면 경고하지 않는다")
+        self.pool("take", "b")
+        self.assertIn("⚠⚠ [임대 상한 넘음] pool_a(a 남은 60분, 상한 20분, 이유: 긴 측정) ← 기다림: b", self.pool("show")[1])
+        self.pool("free")
+        self.setting(editors={"pool": 1, "leaseMaxMinutes": 90})
+        self.pool("take")
+        self.assertEqual(self.pool("keep", "a", "--minutes", "60", "--why", "캡처")[0], 0, "상한은 설정으로 바꾼다")
+
+    # ---------- 에디터 꺼짐·설정 밖 자리 ----------
+    def unity_tree(self, tree: Path, editor_on: bool) -> None:
+        (tree / "ProjectSettings").mkdir(exist_ok=True)
+        (tree / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.0f1\n", encoding="utf-8")
+        lockfile = tree / "Temp" / "UnityLockfile"
+        if editor_on:
+            lockfile.parent.mkdir(exist_ok=True)
+            lockfile.write_text("", encoding="utf-8")
+        else:
+            lockfile.unlink(missing_ok=True)
+
+    def test_slot_without_an_open_editor_is_skipped_and_shown(self) -> None:
+        self.setting(editors={"pool": 2})
+        other = self.repo / ".claude" / "worktrees" / "pool_b"
+        git(self.repo, "worktree", "add", "-q", "--detach", str(other), "main")
+        self.unity_tree(self.tree, editor_on=False)
+        self.unity_tree(other, editor_on=True)
+        self.assertIn("에디터 꺼짐(Temp/UnityLockfile 없음)", self.line())
+        code, out = self.pool("take", "a")
+        self.assertEqual(code, 0, out)
+        self.assertIn("a가 pool_b을 잡음", out, "꺼진 자리를 건너 켜진 자리로")
+        self.assertNotIn("[실패]", out, "꺼진 자리는 고장이 아니다")
+        code, out = self.pool("take", "b")
+        self.assertEqual(code, 1)
+        self.assertIn("pool_a 에디터 꺼짐", out)
+        self.pool("free", "a")
+        self.unity_tree(other, editor_on=False)
+        code, out = self.pool("take", "b")
+        self.assertEqual(code, 1)
+        self.assertIn("모든 자리의 에디터가 꺼져 있어 켜질 때까지 기다림", out)
+        self.unity_tree(self.tree, editor_on=True)
+        self.assertEqual(self.pool("take", "b")[0], 0, "켜지면 바로 잡힌다")
+
+    def test_slot_left_out_of_the_settings_takes_no_new_work_or_lease(self) -> None:
+        other = self.repo / ".claude" / "worktrees" / "pool_b"
+        git(self.repo, "worktree", "add", "-q", "--detach", str(other), "main")
+        lock_b = pool_files.pool_paths(self.repo, "pool_b")[0]
+        lock_file.take(lock_b, "b")  # 설정을 1로 줄이기 전에 잡은 자리
+        self.assertTrue(pool_slots.outside(self.repo, "pool_b"))
+        self.assertIn("새 묶음·임대를 받지 않음", self.line("pool_b"))
+        code, out = self.pool("keep", "b", "--minutes", "10", "--why", "확인")
+        self.assertEqual(code, 1)
+        self.assertIn("설정 밖 자리라 임대를 늘리지 않음", out)
+        self.assertIn("임대를 늘리지 않음", self.pool("take", "b")[1], "쓰던 사람은 계속 쓰지만 늘지 않는다")
+        self.assertIsNone(lease.read(lock_b))
+        self.assertEqual(self.pool("free", "b")[0], 0)
+        self.assertTrue(pool_slots.skipped(pool_slots.take_slot(self.repo, "pool_b", pool_files.BATCH_WHO, None)), "묶음도 받지 않는다")
+        self.assertFalse(lock_b.exists())
 
     # ---------- 시험 ----------
     def test_slot_is_freed_after_a_test_pass_or_fail(self) -> None:
@@ -406,6 +474,85 @@ class EditorBusyTests(unittest.TestCase):
         self.assertIn("컴파일", self.ask('{"playMode": "stopped", "compiling": true}'))
         self.assertIn("답하지 않음", self.ask(""))
 
+
+
+class EditorGoneTests(unittest.TestCase):
+    """에디터가 없으면 빨리 실패하고, 답하는 동안의 긴 컴파일은 끝까지 기다린다."""
+
+    def setUp(self) -> None:
+        self.temp = test_crew.tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.tree = Path(self.temp.name) / "pool_a"
+        (self.tree / "ProjectSettings").mkdir(parents=True)
+        (self.tree / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.0f1\n", encoding="utf-8")
+        (self.tree / "Temp").mkdir()
+        self.lockfile = self.tree / "Temp" / "UnityLockfile"
+        self.lockfile.write_text("", encoding="utf-8")
+        self.clock = 0.0
+        self.opened: bool | None = True
+        self.status_asked = 0
+        for name, fake in (("COMPILE_POLL_SECONDS", 1), ("SILENT_SECONDS", 90)):
+            patch = mock.patch.object(unity_editor, name, fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+        for name, fake in (("monotonic", lambda: self.clock), ("sleep", self.tick)):
+            patch = mock.patch.object(unity_editor.time, name, fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch.object(unity_editor, "editor_open", self.editor_open)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def tick(self, seconds: float) -> None:
+        self.clock += seconds
+
+    def editor_open(self, unity: str, tree: Path) -> bool | None:
+        self.status_asked += 1
+        return self.opened
+
+    def wait(self, answers: list[str]) -> str | None:
+        said = iter(answers)
+        with mock.patch.object(unity_editor, "answer", lambda *_: next(said, "")):
+            return unity_editor.wait_compiled("unity", self.tree)
+
+    def test_missing_lockfile_fails_at_once(self) -> None:
+        self.lockfile.unlink()
+        self.assertIn("에디터 꺼짐(Temp/UnityLockfile 없음)", self.wait([]))
+        self.assertLess(self.clock, 5)
+        with mock.patch.object(unity_editor, "ask", lambda *_, **__: self.fail("꺼진 에디터에 새로 고침을 보내지 않는다")):
+            self.assertIn("새로 고침을 보내지 않음", unity_editor.refresh_and_compile("unity", self.tree))
+
+    def test_editor_process_gone_fails_within_two_minutes(self) -> None:
+        self.opened = False
+        problem = self.wait([])
+        self.assertIn("에디터 프로세스 없음", problem)
+        self.assertLessEqual(self.clock, 120)
+
+    def test_long_compile_that_answers_keeps_waiting(self) -> None:
+        self.opened = False  # 답하는 동안은 프로세스를 묻지도 않는다
+        busy = ['{"compiling":true}'] * 400  # 20분 가까이
+        self.assertIsNone(self.wait([*busy, '{"compiling":false}']))
+        self.assertEqual(self.status_asked, 0)
+        self.assertGreater(self.clock, 300)
+
+    def test_silent_but_alive_editor_is_waited_for(self) -> None:
+        self.assertIsNone(self.wait([""] * 100 + ['{"compiling":false}']), "도메인 다시 읽기처럼 잠깐 답이 없어도 에디터가 있으면 기다린다")
+        self.assertGreater(self.status_asked, 0)
+
+    def test_pool_slot_with_a_stale_lockfile_counts_as_off(self) -> None:
+        main = Path(self.temp.name) / "repo"
+        (main / "ProjectSettings").mkdir(parents=True)
+        (main / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.0f1\n", encoding="utf-8")
+
+        def fake(command, **_):
+            return subprocess.CompletedProcess(command, 0, "1\tready\telsewhere\tx\n", "")
+
+        with mock.patch.object(unity_editor.shutil, "which", lambda _: "unity"), mock.patch.object(unity_editor.subprocess, "run", fake), \
+                mock.patch.object(unity_editor, "editor_open", EDITOR_OPEN):
+            self.assertTrue(unity_editor.blank_editor_scene(self.tree).startswith(unity_editor.EDITOR_OFF), "잠금 파일만 남고 에디터가 없음")
+            self.assertIsNone(unity_editor.blank_editor_scene(main), "풀 자리가 아니면(메인) 그대로 넘어간다")
 
 if __name__ == "__main__":
     unittest.main()

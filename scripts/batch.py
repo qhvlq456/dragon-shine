@@ -101,10 +101,36 @@ def running(root: Path) -> dict[str, list[str]]:
     return found
 
 
+def key(data: dict) -> tuple[str, str]:
+    """같은 요청인지 가리는 열쇠: 분기와 커밋."""
+    return data["branch"], data["sha"]
+
+
+def read_sub(path: Path) -> dict | None:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None  # 그사이 옮겨졌다
+
+
 def ready(root: Path) -> list[Path]:
-    """지금 돌릴 수 있는 것(올라온 차례). 같은 이름의 앞선 것이 아직 돌면 그 결과와 섞이므로 끝날 때까지 남겨 둔다."""
+    """지금 돌릴 수 있는 것(올라온 차례). 같은 이름의 앞선 것이 아직 돌면 그 결과와 섞이므로 끝날 때까지 남겨 둔다.
+    같은 분기·같은 커밋이 이미 돌고 있으면 겹쳐 돌리지 않고 남겨 둔다: 그것이 끝날 때 결과를 나눠 받는다(finish)."""
     busy = {name for names in running(root).values() for name in names}
-    return sorted((p for p in batch_dir(root, "inbox").glob("*.json") if p.stem not in busy), key=lambda p: p.stat().st_mtime)
+    doing = {key(data) for path in batch_dir(root, "running").glob("*/*.json") if (data := read_sub(path))}
+    found = [p for p in batch_dir(root, "inbox").glob("*.json") if p.stem not in busy and (data := read_sub(p)) and key(data) not in doing]
+    return sorted(found, key=lambda p: p.stat().st_mtime)
+
+
+def unique(subs: list[Submission]) -> tuple[list[Submission], dict[str, str]]:
+    """같은 분기·같은 커밋은 한 번만 돌린다. (돌릴 것, 따라가는 이름 → 대신 도는 이름)"""
+    runs: dict[tuple[str, str], Submission] = {}
+    riders = {}
+    for sub in subs:
+        first = runs.setdefault(key(asdict(sub)), sub)
+        if first is not sub:
+            riders[sub.who] = first.who
+    return list(runs.values()), riders
 
 
 def collect(root: Path, slot: str) -> list[Submission]:
@@ -147,6 +173,15 @@ def finish(root: Path, slot: str, sub: Submission, outcome: Outcome) -> None:
     shine_files.write_json(batch_dir(root, "done", pool_files.file_of(sub.who)), {"sha": sub.sha, **asdict(outcome)})
     remember(root, sub, outcome)
     batch_dir(root, "running", slot, pool_files.file_of(sub.who)).unlink(missing_ok=True)
+    # 도는 동안 같은 분기·같은 커밋을 또 올렸으면(끊긴 뒤 다시 올림·다른 이름) 다시 돌리지 않고 이 결과를 준다
+    for path in batch_dir(root, "inbox").glob("*.json"):
+        data = read_sub(path)
+        if not data or key(data) != key(asdict(sub)):
+            continue
+        if path.name != pool_files.file_of(sub.who):
+            shine_files.write_json(batch_dir(root, "done", path.name), {"sha": sub.sha, **asdict(outcome)})
+            remember(root, Submission(**data), outcome)
+        path.unlink(missing_ok=True)
 
 
 def history_path(root: Path, who: str) -> Path:

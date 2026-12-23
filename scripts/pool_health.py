@@ -76,6 +76,16 @@ def left_behind(folder: Path) -> list[str]:
     return lost
 
 
+def unattended(folder: Path, names: list[str]) -> list[str]:
+    """올라온 것 가운데 기다리는 프로그램(pool submit)이 없는 이름. 그 프로그램이 쥔 운영체제 잠금이 풀려 있으면 끊긴 것이다."""
+    alone = []
+    for name in names:
+        with shine_files.hold(folder / f"{name}.lock") as free:
+            if free:
+                alone.append(name)
+    return alone
+
+
 class StallWatch:
     """빈 자리가 있는데 아무 묶음도 돌지 않은 시간을 잰다. 이유를 가리지 않으므로 처음 보는 고장도 잡는다."""
 
