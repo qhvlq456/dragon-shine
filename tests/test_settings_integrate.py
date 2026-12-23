@@ -12,7 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-import board  # noqa: E402
+import board_data as board  # noqa: E402
+import board_git  # noqa: E402
 import settings  # noqa: E402
 
 
@@ -50,7 +51,7 @@ class IntegrateNameTests(unittest.TestCase):
         path = self.repo / board.BOARD_FILE
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({**board.empty(), "integrate": "gone"}), encoding="utf-8")
-        lines = board.sync(board.Project(self.repo, {}), fetch=False)
+        lines = board_git.sync(board.Project(self.repo, {}), fetch=False)
         self.assertEqual(board.read(self.repo)["integrate"], "new")
         self.assertTrue(any("new로 고침" in line for line in lines), lines)
 

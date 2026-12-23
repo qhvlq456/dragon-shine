@@ -8,7 +8,7 @@ import re
 import subprocess
 from pathlib import Path
 
-import board
+import board_data
 import settings
 import worktree
 from gitcmd import git, worktrees
@@ -58,7 +58,7 @@ def tidy_signals(root: Path, ref: str) -> list[str]:
     pool = config.get("editors", {}).get("pool")
     if type(pool) is int and pool >= 1:
         leads_doc = config.get("board", {}).get("leads", "")
-        leads = {lead["owner"] for lead in board.parse_leads(shown_at(root, ref, leads_doc) or "")} if leads_doc else set()
+        leads = {lead["owner"] for lead in board_data.parse_leads(shown_at(root, ref, leads_doc) or "")} if leads_doc else set()
         keep = leads | set(settings.slot_names(pool))
         entries = worktrees(root)
         extra = [path.name for path, branch in entries[1:] if path.name not in keep and not (integrate and branch == integrate)]

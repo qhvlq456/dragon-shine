@@ -5,13 +5,13 @@
 from __future__ import annotations
 
 import html
-import importlib
 import json
-import sys
 from collections import Counter
 from pathlib import Path
 
-STEPS = ("할 일", "만드는 중", "시험 통과", "합쳐짐", "끝남")
+import plan as plan_doc
+from board_data import DRAFT_FAIL, DRAFT_PASS, DRAFT_WAIT, ORDERS, STEPS, draft_of, order_of, pieces_left
+
 COLORS = {"할 일": "#666", "만드는 중": "#d9a030", "시험 통과": "#4a90d9", "합쳐짐": "#3aa86b", "끝남": "#2e7d32"}
 STYLE = (
     "body{background:#1e1e1e;color:#eee;font-family:sans-serif;margin:16px}h2{margin:18px 0 4px}"
@@ -21,7 +21,11 @@ STYLE = (
     ".ms{display:flex;gap:8px;flex-wrap:wrap}.card{flex:1 1 200px;border-radius:6px;padding:8px;background:#2a2a2a;border-left:6px solid #666;font-size:13px}"
     ".card b{font-size:15px}.card.here{outline:2px solid #4a90d9}.later li{font-size:13px;margin:2px 0}"
     ".blk{color:#f88;font-size:12px;margin-left:76px}.legend span{margin-right:10px;font-size:12px}"
+    ".dr{display:inline-block;font-size:11px;padding:1px 5px;border-radius:3px;margin-left:6px;color:#111}"
+    ".pc{font-size:11px;color:#aaa;margin-left:6px}"
+    ".ord{border-top:1px solid #444;margin-top:14px}"
 )
+DRAFT_STYLE = {DRAFT_WAIT: ("#e0c040", "시안 대기"), DRAFT_PASS: ("#5cc46f", "시안 합격"), DRAFT_FAIL: ("#e06060", "시안 반려")}
 
 
 def bar(items: list[dict]) -> str:
@@ -37,9 +41,23 @@ def counts(items: list[dict]) -> str:
     return " · ".join(f"{s} {sum(i['step'] == s for i in items)}" for s in STEPS)
 
 
+def draft_html(item: dict) -> str:
+    draft = draft_of(item)
+    if draft["state"] not in DRAFT_STYLE:
+        return ""
+    color, name = DRAFT_STYLE[draft["state"]]
+    where = html.escape(", ".join(draft["paths"]))
+    return f'<span class="dr" style="background:{color}" title="{where}">{name}</span>'
+
+
+def pieces_html(item: dict) -> str:
+    done, total = pieces_left(item)
+    return f' <span class="pc">조각 {done}/{total}</span>' if total else ""
+
+
 def item_html(item: dict) -> str:
     color = COLORS.get(item["step"], "#555")
-    line = f'<div class="it"><span class="tag" style="background:{color}">{item["step"]}</span>#{item["id"]} {html.escape(item["title"])}</div>'
+    line = f'<div class="it"><span class="tag" style="background:{color}">{item["step"]}</span>#{item["id"]} {html.escape(item["title"])}{draft_html(item)}{pieces_html(item)}</div>'
     if item.get("blocked") and item["step"] != STEPS[-1]:
         line += f'<div class="blk">막힘: {html.escape(item["blocked"])}</div>'
     return line
@@ -56,8 +74,7 @@ SCRIPT = (
 def plan_of(root: Path) -> tuple[object | None, str]:
     """계획과, 못 읽었으면 그 이유. 계획을 못 읽어도 현황판은 보이되 이유는 숨기지 않는다."""
     try:
-        shine = sys.modules.get("shine") or importlib.import_module("shine")
-        return shine.load_plan(root), ""
+        return plan_doc.load_plan(root), ""
     except Exception as error:  # 로드맵·설정이 어떻게 깨졌든 현황판은 그린다
         return None, f"{type(error).__name__}: {error}"
 
@@ -112,22 +129,31 @@ def roadmap_html(plan, data: dict, board_part: str) -> str:
 
 
 def board_html(data: dict) -> str:
+    """순서 묶음(병합 → 요구 → 마일스톤)마다 대분류 → 중분류. 따로 순서표를 만들지 않게."""
     items = data["items"]
     if not items:
         return ""
     owners = {a["area"]: a["owner"] for a in data.get("areas", [])}
     areas = list(dict.fromkeys([a["area"] for a in data.get("areas", [])] + [i["area"] for i in items]))
     legend = "".join(f'<span style="color:{COLORS[s]}">■ {s}</span>' for s in STEPS)
+    legend += "".join(f'<span style="color:{color}">■ {name}</span>' for color, name in DRAFT_STYLE.values())
     out = [f"<h3>현황판</h3><p>전체 {len(items)}개 · {counts(items)}</p>{bar(items)}<div class=\"legend\">{legend}</div>"]
-    for area in areas:
-        mine = [i for i in items if i["area"] == area]
-        if not mine:
+    for number, order in enumerate(ORDERS, start=1):
+        bucket = [i for i in items if order_of(i) == order]
+        if not bucket:
             continue
-        landed = sum(i["step"] in STEPS[3:] for i in mine)
-        out.append(f"<h3>{html.escape(area)} <small>({len(mine)}개, 들어감 {landed} · {html.escape(owners.get(area, ''))})</small></h3>{bar(mine)}")
-        for group in dict.fromkeys(i["group"] for i in mine):
-            out.append(f'<div class="grp">{html.escape(group)}</div>')
-            out.extend(item_html(i) for i in sorted((i for i in mine if i["group"] == group), key=lambda i: STEPS.index(i["step"]) if i["step"] in STEPS else len(STEPS)))
+        left = sum(i["step"] in STEPS[:3] for i in bucket)
+        out.append(f'<h2 class="ord">{number}. {order} <small>(남은 {left} / {len(bucket)})</small></h2>')
+        for area in areas:
+            mine = [i for i in bucket if i["area"] == area]
+            if not mine:
+                continue
+            landed = sum(i["step"] in STEPS[3:] for i in mine)
+            out.append(f"<h3>{html.escape(area)} <small>({len(mine)}개, 들어감 {landed} · {html.escape(owners.get(area, ''))})</small></h3>{bar(mine)}")
+            for group in dict.fromkeys(i["group"] for i in mine):
+                out.append(f'<div class="grp">{html.escape(group)}</div>')
+                rows = sorted((i for i in mine if i["group"] == group), key=lambda i: (i.get("rank") or 10**6, STEPS.index(i["step"]) if i["step"] in STEPS else len(STEPS), i["id"]))
+                out.extend(item_html(i) for i in rows)
     return "".join(out)
 
 

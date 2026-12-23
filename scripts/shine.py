@@ -2,6 +2,7 @@
 """dragon-shine-planning 계획 도구 — 어느 AI(Claude·Codex·Cursor·Gemini)든 같은 방식으로 계획을 보고 고친다.
 
 Claude Code는 패널(pane/)이 같은 문서를 그리지만, 패널이 없는 AI는 이 스크립트로 같은 화면을 본다.
+계획 문서 읽기는 plan.py, 현황판은 board*.py(나눈 곳은 board.py 맨 위).
 문서 경로·이름은 프로젝트 설정 파일(shine.config.json)에서 읽으므로 다른 프로젝트에도 그대로 쓴다.
 
 사용법(저장소 어디서든):
@@ -9,7 +10,8 @@ Claude Code는 패널(pane/)이 같은 문서를 그리지만, 패널이 없는 
   python shine.py check                  문서 규칙 검사(위반 시 종료 코드 1)
   python shine.py now "할 일" --why "이유"   지금 할 일 갱신
   python shine.py log "변화 한 줄"          최근 변화 맨 위에 추가(최대 200개)
-  python shine.py board add|set|drop|show|sync|stage|start|close   진행 중 마일스톤의 할 일(references/board.md)
+  python shine.py board add|set|drop|show|sync|stage|start|close|html   진행 중 마일스톤의 할 일(references/board.md)
+  python shine.py board audit | board where N   현황판과 분기·통합 분기 대조("그거 됐어?"에 답할 때, 읽기만)
   python shine.py session NAME --title T --state S --summary U | session NAME --remove
   python shine.py init                   설정·로드맵·M1 문서 뼈대 만들기(새 프로젝트)
 표준 라이브러리만 쓴다. 출력은 UTF-8.
@@ -23,159 +25,20 @@ import datetime as dt
 import json
 import re
 import sys
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import board  # noqa: E402
+import board_data  # noqa: E402
+import board_view  # noqa: E402
 import settings  # noqa: E402
+from plan import DEFAULT_CONFIG, STATE_MARKS, Plan, find_root, load_config, load_plan  # noqa: E402
 from shine_files import locked, shared_root, write_json  # noqa: E402
 
-DEFAULT_CONFIG = {
-    "project": "My Game",
-    "roadmap": "docs/ROADMAP.md",
-    "milestonesDir": "docs/milestones",
-    "status": ".shine/status.json",
-    "handoff": "HANDOFF.md",
-    "rules": "",
-    "implementSkill": "dragon-shine-sdd-tdd",
-    "ownSkills": ["dragon-shine-*"],
-    "unityProfile": "docs/UNITY_PROFILE.md",
-}
-STATE_MARKS = ("✅", "🟡", "⬜")
 SHOW_CHANGES = 10  # show 명령이 글로 보여 주는 최근 변화 수
 MAX_CHANGES = 200  # 패널은 처음 5개만 보이고 '지난 기록 전체 보기'로 펼친다
 BAR_CELLS = 26
-LATER_HEADING = "나중에 할 일"
-WHY_SPLIT = re.compile(r"\s+—\s*왜:\s*")
-ITEM_LINE = re.compile(r"^\s*-\s+(\S+)\s+(.+)$")
-ROADMAP_ROW = re.compile(r"^\|\s*(M\d+)\s*\|([^|]*)\|([^|]*)\|([^|]*)\|")
-
-
-@dataclass
-class Item:
-    state: str
-    text: str
-    why: str
-    line: int
-
-
-@dataclass
-class Phase:
-    title: str
-    goal: str = ""
-    items: list[Item] = field(default_factory=list)
-
-
-@dataclass
-class Milestone:
-    id: str
-    status: str
-    theme: str
-    doc: str
-    concept: str = ""
-    phases: list[Phase] = field(default_factory=list)
-
-
-def find_root(start: Path) -> Path:
-    for folder in (start, *start.parents):
-        if settings.config_file(folder) or (folder / ".git").exists():
-            return folder
-    return start
-
-
-def load_config(root: Path) -> dict:
-    return {**DEFAULT_CONFIG, **settings.read_file(root)}
-
-
-def parse_roadmap(body: str) -> tuple[list[Milestone], list[str]]:
-    milestones: list[Milestone] = []
-    later: list[str] = []
-    in_later = False
-    for raw in body.splitlines():
-        if raw.startswith("## "):
-            in_later = LATER_HEADING in raw
-            continue
-        if in_later:
-            bullet = re.match(r"^\s*-\s+(.+)$", raw)
-            if bullet:
-                later.append(bullet.group(1).strip())
-            continue
-        row = ROADMAP_ROW.match(raw)
-        if row:
-            doc = re.search(r"`([^`]+\.md)`", row.group(4))
-            milestones.append(Milestone(row.group(1), row.group(2).strip(), row.group(3).strip(), doc.group(1) if doc else ""))
-    return milestones, later
-
-
-def parse_milestone(milestone: Milestone, body: str) -> None:
-    concept = re.search(r"\*\*한 줄 개념\*\*:\s*(.+)", body)
-    milestone.concept = concept.group(1).strip() if concept else ""
-    current: Phase | None = None
-    for number, raw in enumerate(body.splitlines(), start=1):
-        heading = re.match(r"^##\s+(Phase\s+.+)$", raw)
-        if heading:
-            current = Phase(heading.group(1).strip())
-            milestone.phases.append(current)
-            continue
-        if raw.startswith("## "):
-            current = None
-            continue
-        if current is None:
-            continue
-        goal = re.match(r"^완료 조건:\s*(.+)$", raw)
-        if goal:
-            current.goal = goal.group(1).strip()
-            continue
-        item = ITEM_LINE.match(raw)
-        if item:
-            parts = WHY_SPLIT.split(item.group(2), maxsplit=1)
-            why = parts[1].strip() if len(parts) > 1 else ""
-            current.items.append(Item(item.group(1), parts[0].strip(), why, number))
-
-
-@dataclass
-class Plan:
-    root: Path
-    config: dict
-    milestones: list[Milestone]
-    later: list[str]
-    problems: list[str]
-
-    @property
-    def status_path(self) -> Path:
-        return shared_root(self.root) / self.config["status"]
-
-    def active(self) -> Milestone | None:
-        # 현황판이 열려 있으면 그 마일스톤이다. 앞 마일스톤이 "⏳ 사용자 시험 대기"로 남아 있어도 가려지지 않는다.
-        opened = board.read(shared_root(self.root))
-        for m in self.milestones:
-            if opened and m.id == opened["milestone"]:
-                return m
-        for m in self.milestones:
-            if "진행" in m.status or "⏳" in m.status:
-                return m
-        undone = [m for m in self.milestones if "완료" not in m.status]
-        return undone[0] if undone else (self.milestones[0] if self.milestones else None)
-
-
-def load_plan(root: Path) -> Plan:
-    config = load_config(root)
-    problems: list[str] = []
-    roadmap_path = root / config["roadmap"]
-    if not roadmap_path.is_file():
-        return Plan(root, config, [], [], [f"로드맵 없음: {config['roadmap']} (python shine.py init)"])
-    milestones, later = parse_roadmap(roadmap_path.read_text(encoding="utf-8"))
-    for m in milestones:
-        if not m.doc:
-            continue
-        doc_path = root / m.doc
-        if not doc_path.is_file():
-            problems.append(f"{m.id} 문서 없음: {m.doc}")
-            continue
-        parse_milestone(m, doc_path.read_text(encoding="utf-8"))
-    return Plan(root, config, milestones, later, problems)
 
 
 def load_status(plan: Plan) -> dict:
@@ -204,7 +67,7 @@ def check(plan: Plan) -> list[str]:
     active_count = sum(1 for m in plan.milestones if "진행" in m.status)
     if active_count > 1:
         errors.append(f"진행 중인 마일스톤이 {active_count}개입니다. 하나만 둡니다.")
-    opened = board.read(shared_root(plan.root))
+    opened = board_data.read(shared_root(plan.root))
     for m in plan.milestones:
         if not m.doc:
             continue
@@ -294,10 +157,10 @@ def show_milestone(plan: Plan, target: str) -> None:
     print(f"[{milestone.id} · {milestone.status}] {milestone.theme}")
     if milestone.concept:
         print(f"  한 줄 개념: {milestone.concept}")
-    opened = board.read(shared_root(plan.root))
+    opened = board_data.read(shared_root(plan.root))
     if opened and opened["milestone"] == milestone.id:
         print()
-        board.show(shared_root(plan.root), opened)
+        board_view.show(opened)
         return
     if not milestone.doc:
         print("  아직 계획 문서가 없습니다.")

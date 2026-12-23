@@ -40,6 +40,7 @@
 |---|---|
 | "다음 뭐 해?", "이어서 해" | 문서와 git 기록을 맞춰 보고 다음 항목을 진행 |
 | "마일스톤 보여줘", "현황판 보여줘" | html 현황판(`.shine/board.html`) 또는 `shine.py show` 표 |
+| "그거 됐어?", "#12 어디까지 했어?" | `shine.py board where 12`의 판정 줄, 여럿이면 `board audit` |
 | "M2 계획 세워" | 대안 2~3개 비교 → 방향 확인 → `docs/milestones/M2-*.md` |
 | "이건 나중에" | 로드맵 "나중에 할 일"에 이유와 함께 기록 |
 | "분야별 세션으로 나눠", "메인이 지휘해" | 지휘 모드(`references/command-center.md`) |
@@ -58,12 +59,13 @@
 | `now "일" --why "이유"` | 지금 하는 한 가지 | `now "041 Red" --why "045 반영됨"` |
 | `log "변화"` | 최근 변화 한 줄 추가 | `log "인벤토리 목업 확정"` |
 | `board show [대분류 또는 번호] [--owner 대장]` | 개발 현황판 보기 | `board show 화면` |
-| `board add 대 중 "소" [--branch …] [--detail …] [--file 그림.png] [--feedback]` | 할 일 넣기. `--feedback`은 중간 단계에서 나온 피드백 | `board add 화면 상점 "묶음 상품 표시" --branch feature/shop` |
+| `board add 대 중 "소" [--branch …] [--detail …] [--file 그림.png] [--feedback] [--order 병합\|요구\|마일스톤] [--draft 대기 --draft-path 시안]` | 할 일 넣기. `--feedback`은 중간 단계에서 나온 피드백, `--order`는 일 순서 묶음, `--draft`는 시안 칸(합격은 확정본 하나), `--piece`는 조각(다 끝나야 합쳐짐, 끝내기는 `set N --piece-done k`), `--match`는 실제 화면 대조 근거 | `board add 화면 상점 "묶음 상품 표시" --branch feature/shop` |
 | `board set 번호[,번호] …` | 단계·막힘 고치기. 끝남은 `--approved "사용자 말"` 필요 | `board set 12 --blocked "그림 기다림"` |
 | `board drop 번호 --reason "이유"` | 빼기(기록이 남음) | `board drop 14 --reason "사용자가 빼기로 함"` |
 | `board sync` | 분기를 보고 단계를 저절로 올림(`crew.py pool submit` 끝에도 돎) | `board sync` |
 | `board html` | 현황판을 html 한 장(`.shine/board.html`)으로 씀. 한 번 만들면 현황판이 바뀔 때마다 저절로 다시 씀 | `board html` |
-| `board stale [--days N]` | 할 일·만드는 중에 오래 멈춘 항목과 비슷한 커밋 후보(기본 3일) | `board stale --days 1` |
+| `board audit [--days N]` | 현황판과 모든 로컬 분기·통합 분기·결정 문서를 대조(읽기만): 커밋이 있는데 할 일, 근거 없는 합쳐짐, 답이 있는데 결정 기다림, 밀린 분기, 꼬리 없는 커밋, 시안 칸, 같은 일 두 번호 | `board audit` |
+| `board where 번호` | 그 번호의 커밋이 있는 분기·통합 분기·main을 한 줄씩과 판정("그거 됐어?"에 답할 때) | `board where 12` |
 | `board stage "이름" --step …` · `board start M2` · `board close [--carry]` | 중간 단계 옮기기, 마일스톤 열기·닫기(자세히: `references/board.md`) | `board start M2` |
 | `session 이름 --title --state --summary` | 자식 세션 상태 | `session battle --state "working (050)"` |
 | `init --project "이름"` | 새 프로젝트 뼈대 | `init --project "MyGame"` |
@@ -95,7 +97,7 @@
 
 ## 6. 현황판 (html이 기본)
 - **열기:** AI에게 "현황판 보여줘"라고 하거나 `shine.py board html`. `<프로젝트>/.shine/board.html` 한 장이 생기고, 현황판이 바뀔 때마다 저절로 다시 쓴다. 브라우저 창에 `file:///…/.shine/board.html`로 띄우고 다시 볼 땐 새로 고친다.
-- **보는 법:** 대분류 → 중분류 → 소분류로 펼친다. 보기만 하는 화면이다(`references/board.md` 3장). 글로 볼 땐 `shine.py show`·`board show`.
+- **보는 법:** 순서 묶음(병합 → 요구 → 마일스톤) 안에서 대분류 → 중분류 → 소분류로 펼친다. 시안 칸은 노랑 대기·초록 합격·빨강 반려. 보기만 하는 화면이다(`references/board.md` 3장). 글로 볼 땐 `shine.py show`·`board show`.
 - **읽는 파일:** 현황판 자료(`.shine/board.json`, git 제외)와 마일스톤 문서. 통합 분기의 설정·문서를 먼저 읽는다.
 
 ### 패널 (선택)
