@@ -1,6 +1,7 @@
 """확정본 폴더: 사람이 확정한 에셋만 한 벌씩 두고, 옛것과 섞이지 않게 한다.
 
   approved.py --root <확정본 폴더> add <종류>/<id> <파일|폴더> --why "근거"   확정본을 넣는다(있던 것은 휴지통으로)
+  approved.py --root <확정본 폴더> retire <종류>/<id>[/<파일>]... --why "근거"  확정본에서 뺀다(파일은 휴지통으로, 근거는 retired.csv에 쌓임)
   approved.py --root <확정본 폴더> check                                    빠짐·바뀜·목록에 없는 파일을 찾는다
   approved.py --root <확정본 폴더> is <파일>...                              확정본이 맞는지 내용으로 본다
   approved.py --root <확정본 폴더> sweep <폴더|파일>... [--keep 무늬]... [--do] [--script <폴더>]  확정본이 아닌 것을 보이고, --do면 휴지통으로
@@ -25,6 +26,8 @@ PICTURE_EXT = {".png", ".gif"}  # 휴지통 후보로 올릴 수 있는 확장�
 LFS_HEAD = b"version https://git-lfs"
 INDEX = "index.csv"
 FIELDS = ["item", "file", "sha256", "why", "date"]
+RETIRED = "retired.csv"
+RETIRED_FIELDS = ["file", "item", "why", "date"]
 TO_TRASH, ALLOW_UNDO, NO_CONFIRM, SILENT, NO_ERROR_UI, WARN_IF_NUKED = 3, 0x40, 0x10, 0x4, 0x400, 0x4000
 
 
@@ -115,6 +118,42 @@ def add(root, item, source, why, discard=trash):
     return []
 
 
+def retire(root, targets, why, discard=trash):
+    """확정본 목록에서 뺀다: 항목(<종류>/<id>) 전체나 그 안의 파일. 옛 판이 목록에 남아 sweep이 못 치우던 것을 치울 길.
+    파일은 휴지통으로, 무엇을 왜 뺐는지는 retired.csv에 쌓는다. 하나라도 목록에 없으면 아무것도 하지 않는다."""
+    root = Path(root)
+    if not why.strip():
+        return ["근거(--why)가 비었다"]
+    rows = read_index(root)
+    picked, problems = [], []
+    for target in targets:
+        name = Path(target).as_posix().strip("/")
+        hit = [row for row in rows if row["item"] == name or row["file"] == name]
+        if not hit:
+            problems.append(f"확정본 목록에 없다: {name}")
+        picked += [row for row in hit if row not in picked]
+    if problems:
+        return problems
+    for row in picked:
+        path = root / row["file"]
+        if path.exists():
+            discard(path)
+    for item in {row["item"] for row in picked}:  # 다 빠진 항목은 빈 폴더도 치운다
+        folder = root / item
+        if folder.is_dir() and not any(p.is_file() for p in folder.rglob("*")):
+            discard(folder)
+    write_index(root, [row for row in rows if row not in picked])
+    log = root / RETIRED
+    fresh = not log.exists()
+    with open(log, "a", encoding="utf-8", newline="") as target:
+        writer = csv.DictWriter(target, RETIRED_FIELDS)
+        if fresh:
+            writer.writeheader()
+        today = datetime.date.today().isoformat()
+        writer.writerows({"file": row["file"], "item": row["item"], "why": why, "date": today} for row in picked)
+    return []
+
+
 def check(root):
     root, rows = Path(root), read_index(root)
     problems = [f"목록이 없다: {root / INDEX}"] if not rows else []
@@ -128,7 +167,7 @@ def check(root):
             problems.append("실제 그림이 아니라 git LFS 주소표: " + row["file"])
         if not row["why"].strip():
             problems.append("근거 없음: " + row["file"])
-    known = {row["file"] for row in rows} | {INDEX}
+    known = {row["file"] for row in rows} | {INDEX, RETIRED}
     extra = (p.relative_to(root).as_posix() for p in sorted(root.rglob("*")) if p.is_file())
     return problems + ["목록에 없는 파일: " + name for name in extra if name not in known]
 
@@ -264,6 +303,9 @@ def main():
     rehashing = commands.add_parser("rehash")
     rehashing.add_argument("files", nargs="+")
     rehashing.add_argument("--why", required=True)
+    retiring = commands.add_parser("retire")
+    retiring.add_argument("targets", nargs="+")
+    retiring.add_argument("--why", required=True)
     commands.add_parser("check")
     commands.add_parser("is").add_argument("files", nargs="+")
     sweeping = commands.add_parser("sweep")
@@ -283,6 +325,10 @@ def main():
     elif args.command == "rehash":
         problems = rehash(args.root, args.files, args.why)
         print("\n".join(problems) or f"해시 갱신: {len(args.files)}개")
+    elif args.command == "retire":
+        before = len(read_index(args.root))
+        problems = retire(args.root, args.targets, args.why)
+        print("\n".join(problems) or f"뺌: {before - len(read_index(args.root))}개(휴지통으로, 근거는 {RETIRED})")
     elif args.command == "check":
         problems = check(args.root)
         print("\n".join(problems) or f"확정본 {len(read_index(args.root))}개 모두 맞음")

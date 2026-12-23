@@ -27,6 +27,40 @@ class ApprovedTests(unittest.TestCase):
         self.assertEqual(["heroes/knight/new.png"], [row["file"] for row in approved.read_index(self.root)])
         self.assertEqual([], approved.check(self.root))
 
+    @staticmethod
+    def gone(path):
+        shutil.rmtree(path) if path.is_dir() else path.unlink()
+
+    def folder(self, *names):
+        source = self.drafts / "set"
+        source.mkdir(exist_ok=True)
+        for name in names:
+            (source / name).write_bytes(name.encode())
+        return source
+
+    def test_retire_one_old_file_keeps_the_rest_and_logs_why(self):
+        self.add(self.folder("a.png", "b.png"))
+        self.assertEqual([], approved.retire(self.root, ["heroes/knight/a.png"], "옛 판", discard=self.gone))
+        self.assertEqual(["heroes/knight/b.png"], [row["file"] for row in approved.read_index(self.root)])
+        self.assertFalse((self.root / "heroes/knight/a.png").exists())
+        self.assertEqual([], approved.check(self.root), "뺀 기록 파일은 목록 밖 파일로 치지 않음")
+        logged = (self.root / approved.RETIRED).read_text(encoding="utf-8")
+        self.assertIn("heroes/knight/a.png", logged)
+        self.assertIn("옛 판", logged)
+
+    def test_retire_whole_item_removes_its_folder(self):
+        self.add(self.folder("a.png", "b.png"))
+        self.assertEqual([], approved.retire(self.root, ["heroes/knight"], "탈락", discard=self.gone))
+        self.assertEqual([], approved.read_index(self.root))
+        self.assertFalse((self.root / "heroes/knight").exists())
+
+    def test_retire_needs_a_reason_and_listed_targets_and_does_nothing_otherwise(self):
+        self.add(self.folder("a.png"))
+        self.assertTrue(approved.retire(self.root, ["heroes/knight/a.png"], " ", discard=self.gone))
+        self.assertTrue(approved.retire(self.root, ["heroes/knight/a.png", "heroes/none"], "옛 판", discard=self.gone))
+        self.assertEqual(["heroes/knight/a.png"], [row["file"] for row in approved.read_index(self.root)], "하나라도 틀리면 그대로")
+        self.assertTrue((self.root / "heroes/knight/a.png").exists())
+
     def test_adding_again_keeps_the_earlier_reason(self):
         self.assertEqual([], self.add(self.old, "1차 합격"))
         date = approved.read_index(self.root)[0]["date"]
