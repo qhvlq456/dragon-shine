@@ -154,6 +154,40 @@ class AuditTests(BoardCase):
         self.assertIn("(꼬리 아닌 본문에만 번호)", out)
         self.assertIn("판정: 일부만 통합에 들어감", out)
 
+    def test_sync_does_not_call_it_merged_while_a_tail_commit_waits_on_another_branch(self) -> None:
+        self.ok("add", "화면", "창", "새 창")
+        git(self.root, "checkout", "-q", "mix")
+        self.write("Assets/Icon.png", "그림")
+        self.commit("아이콘\n\n현황판: #1")  # 그림 한 커밋만 통합에 들어옴
+        git(self.root, "checkout", "-q", "main")
+        self.on_branch("job", "창 본체\n\n현황판: #1", "Assets/Window.cs")
+        self.ok("sync", "--no-fetch")
+        self.assertEqual(self.item(1)["step"], "만드는 중", "남은 커밋이 분기에 있으면 합쳐짐이 아님")
+        self.ok("set", "1", "--step", "합쳐짐")  # 예전 sync가 올려 둔 모양
+        self.assertIn("일부만 합쳐짐: #1 새 창 — 남은 분기 job(커밋 1개)", self.ok("audit"))
+
+    def test_sync_counts_a_cherry_picked_tail_commit_as_landed(self) -> None:
+        self.ok("add", "화면", "창", "새 창")
+        sha = self.on_branch("job", "창 본체\n\n현황판: #1", "Assets/Window.cs")
+        git(self.root, "checkout", "-q", "mix")
+        git(self.root, "cherry-pick", sha)
+        git(self.root, "checkout", "-q", "main")
+        self.ok("sync", "--no-fetch")
+        self.assertEqual(self.item(1)["step"], "합쳐짐", "내용이 들어간 같은 커밋은 남은 것이 아님")
+        self.assertNotIn("일부만 합쳐짐:", self.ok("audit"))
+
+    def test_cherry_picked_commit_still_counts_after_the_file_changed_again(self) -> None:
+        self.ok("add", "화면", "창", "새 창")
+        sha = self.on_branch("job", "창 본체\n\n현황판: #1", "Assets/Window.cs")
+        git(self.root, "checkout", "-q", "mix")
+        git(self.root, "cherry-pick", sha)
+        self.write("Assets/Other.cs", "다른 일")
+        (self.root / "Assets" / "Window.cs").write_text("창 본체\n더 고침\n", encoding="utf-8")
+        self.commit("창 더 고침\n\n현황판: 없음")
+        git(self.root, "checkout", "-q", "main")
+        self.ok("sync", "--no-fetch")
+        self.assertEqual(self.item(1)["step"], "합쳐짐", "같은 패치가 들어갔으면 뒤에 파일이 더 바뀌어도 들어간 것")
+
     def test_audit_and_where_change_nothing(self) -> None:
         self.ok("add", "화면", "창", "새 창")
         before = (self.root / ".shine" / "board.json").read_text(encoding="utf-8")

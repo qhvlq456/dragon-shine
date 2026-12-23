@@ -7,12 +7,14 @@
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
 import batch
 import settings
 from board_data import DONE, MAKING, MERGED, STEPS, TESTED, Edit, Project, editing, read
+from drift import WORKERS
 from gitcmd import git
 
 MENTION = re.compile(r"현황판\s*:?\s*((?:#\d+[\s,·]*)+)")  # 커밋 본문 "현황판: #26 #27" = 그 항목이 이 커밋으로 들어감
@@ -58,6 +60,27 @@ def only_docs(names: list[str]) -> bool:
     return bool(names) and all(DOC_ONLY.match(name) for name in names)
 
 
+def same_content(root: Path, commit: Commit, ref: str) -> bool:
+    """커밋이 바꾼 파일이 ref 끝에서 모두 같은 내용인가(커밋 번호는 달라도 내용이 들어갔나)."""
+    files = list(commit.files)
+    return bool(files) and git(root, "diff", "--quiet", commit.sha, ref, "--", *files).returncode == 0
+
+
+def patch_ids(root: Path, *args: str) -> set[str]:
+    patch = git(root, *args, binary=True).stdout
+    found = git(root, "patch-id", "--stable", stdin=patch, binary=True).stdout.decode()
+    return {line.split()[0] for line in found.splitlines() if line.strip()}
+
+
+def same_patch(root: Path, commit: Commit, ref: str) -> bool:
+    """같은 패치(patch-id)가 커밋 날 뒤 ref에 있나. 바꾼 파일만 보아 빠르다(git cherry는 기록 전체를 본다)."""
+    files = list(commit.files)
+    if not files:
+        return False
+    own = patch_ids(root, "show", "--no-color", commit.sha)
+    return bool(own) and own <= patch_ids(root, "log", "-p", "--no-merges", "--no-color", f"--since={commit.day} 00:00", ref, "--", *files)
+
+
 def log_commits(root: Path, *revs: str) -> list[Commit]:
     """git log 결과를 커밋 목록으로(바뀐 파일 이름 포함)."""
     commits = []
@@ -83,7 +106,8 @@ class History:
         self.refs = dict(line.split() for line in listed.splitlines() if len(line.split()) == 2)
         self.base = self.tip(integrate, "refs/remotes/origin/", "refs/heads/") if integrate else ""
         self.landed: dict[int, list[Commit]] = {}  # 통합 분기 안, 꼬리에 번호를 적은 일 커밋(문서만 바꾼 것 빼고)
-        self.outside: dict[int, list[Commit]] = {}  # 로컬 분기에만 있는 같은 커밋
+        self.outside: dict[int, list[Commit]] = {}  # 통합 분기 밖(로컬·원격 분기)에만 있는 같은 커밋
+        self.equal: dict[str, bool] = {}  # 통합 분기 밖 커밋의 내용이 통합 분기 끝에 이미 있나(캐시)
         self.inside: set[str] = set()
         if not self.base:
             return
@@ -91,7 +115,7 @@ class History:
             if not commit.docs_only:  # 결정·스펙 문서만 바꾼 커밋은 일이 들어간 것이 아니다(#199)
                 for number in commit.numbers:
                     self.landed.setdefault(number, []).append(commit)
-        for commit in log_commits(root, "--branches", f"^{self.base}", "--grep=현황판"):
+        for commit in log_commits(root, "--branches", "--remotes=origin", f"^{self.base}", "--grep=현황판"):
             if not commit.docs_only:
                 for number in commit.numbers:
                     self.outside.setdefault(number, []).append(commit)
@@ -112,8 +136,27 @@ class History:
         """통합 분기의 커밋이 꼬리에 이 항목 번호를 적었나."""
         return bool(self.since_added(item, self.landed.get(item["id"], [])))
 
+    def landed_content(self, commit: Commit) -> bool:
+        """커밋 번호는 달라도 바꾼 파일이 통합 분기 끝에서 같은 내용인가(cherry-pick·다시 쓴 병합)."""
+        if commit.sha not in self.equal:  # 파일이 같으면 바로, 뒤에 더 고쳐졌으면 같은 패치가 그날 뒤 통합 분기에 있나
+            self.equal[commit.sha] = same_content(self.root, commit, self.base) or same_patch(self.root, commit, self.base)
+        return self.equal[commit.sha]
+
+    def warm(self, items: list[dict]) -> None:
+        """통합에 꼬리가 있는 번호의 밖 커밋 내용 비교를 미리 나눠 돌린다(한 커밋씩이면 몇 분)."""
+        todo = {c.sha: c for item in items if self.named(item)
+                for c in self.since_added(item, self.outside.get(item["id"], [])) if c.sha not in self.equal}
+        with ThreadPoolExecutor(WORKERS) as pool:
+            for sha, same in zip(todo, pool.map(self.landed_content, todo.values())):
+                self.equal[sha] = same
+
+    def pending(self, item: dict) -> list[Commit]:
+        """이 번호를 꼬리에 적었는데 아직 통합 분기에 없는 커밋(내용이 이미 들어간 것은 뺌)."""
+        found = self.since_added(item, self.outside.get(item["id"], []))
+        return [c for c in found if not self.landed_content(c)]
+
     def named_outside(self, item: dict) -> str:
-        """로컬 분기에만 있는 꼬리 커밋이 보여 주는 단계(시험 통과·만드는 중). 없으면 빈 글."""
+        """통합 분기 밖에만 있는 꼬리 커밋이 보여 주는 단계(시험 통과·만드는 중). 없으면 빈 글."""
         found = self.since_added(item, self.outside.get(item["id"], []))
         if not found:
             return ""
@@ -133,10 +176,12 @@ class History:
         return MERGED if tip and tip != item["start"] and tip not in self.own_line else ""
 
     def best(self, item: dict) -> str:
-        """git이 보여 주는 가장 앞선 단계. 꼬리 > 분기 > 로컬 분기의 꼬리 순으로 보되, 높은 것을 고른다."""
-        if self.named(item):
+        """git이 보여 주는 가장 앞선 단계. 같은 번호의 꼬리 커밋 가운데 일부만 통합 분기에 들어왔으면
+        (남은 커밋이 다른 분기에 있으면) 합쳐짐으로 올리지 않는다(2026-12-23: 그림 1커밋만 들어와 합쳐짐이 된 일)."""
+        left = self.pending(item) if self.named(item) else []  # 내용 비교는 통합에 꼬리가 있는 번호만(느림)
+        if self.named(item) and not left:
             return MERGED
-        found = [s for s in (self.step(item), self.named_outside(item)) if s]
+        found = [s for s in (self.step(item), self.named_outside(item)) if s and not (left and s == MERGED)]
         return max(found, key=STEPS.index) if found else ""
 
 
@@ -169,6 +214,7 @@ def sync(project: Project, fetch: bool = True) -> list[str]:
         history = History(root, edit.data["integrate"])
         if not history.base:
             return notes + ["통합 분기를 찾지 못해 단계를 올리지 않음"]
+        history.warm([i for i in edit.data["items"] if i["step"] not in (MERGED, DONE)])
         for item in edit.data["items"]:
             if item["step"] in (MERGED, DONE):
                 continue

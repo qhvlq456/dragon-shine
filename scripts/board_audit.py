@@ -19,7 +19,7 @@ import drift
 import settings
 from board_data import (DONE, DRAFT_PASS, DRAFT_WAIT, LOG_FILE, MAKING, MERGED, TODO, BoardError, Project, draft_of,
                         find_item, require)
-from board_git import ANY_NUMBER, Commit, History, log_commits, supplemented
+from board_git import ANY_NUMBER, Commit, History, log_commits, same_content, supplemented
 from gitcmd import git
 
 AUDIT_DAYS = 3  # 꼬리 검사로 거슬러 볼 날 수(--days)
@@ -52,7 +52,9 @@ def item_words(item: dict) -> set[str]:
 
 
 def branches_with(root: Path, sha: str) -> list[str]:
-    return git(root, "branch", "--contains", sha, "--format=%(refname:short)").stdout.split()
+    """그 커밋이 들어 있는 로컬·원격(origin/…) 분기."""
+    names = git(root, "branch", "--all", "--contains", sha, "--format=%(refname:short)").stdout.split()
+    return [n for n in names if n != "origin" and not n.endswith("/HEAD")]
 
 
 def main_ref(history: History) -> str:
@@ -61,12 +63,6 @@ def main_ref(history: History) -> str:
 
 def is_ancestor(root: Path, sha: str, ref: str) -> bool:
     return bool(ref) and git(root, "merge-base", "--is-ancestor", sha, ref).returncode == 0
-
-
-def same_content(root: Path, commit: Commit, ref: str) -> bool:
-    """커밋이 바꾼 파일이 ref 끝에서 모두 같은 내용인가(커밋 번호는 달라도 내용이 들어갔나)."""
-    files = list(commit.files)
-    return bool(files) and git(root, "diff", "--quiet", commit.sha, ref, "--", *files).returncode == 0
 
 
 class Report:
@@ -126,8 +122,9 @@ def added_as_merged(root: Path) -> set[int]:
 
 
 def check_steps(root: Path, history: History, data: dict, report: Report) -> None:
-    started, missing, imported = [], [], []
+    started, missing, imported, partly = [], [], [], []
     moved = added_as_merged(root)
+    history.warm([i for i in data["items"] if i["step"] in (MERGED, DONE)])
     for item in data["items"]:
         if item["step"] == TODO:
             outside = history.since_added(item, history.outside.get(item["id"], []))
@@ -136,7 +133,13 @@ def check_steps(root: Path, history: History, data: dict, report: Report) -> Non
             if history.named(item) or outside or branch_work:
                 where = f" ← {outside[0].line()}" if outside else ""
                 started.append(f"#{item['id']} {item['title']}{where}")
-        elif item["step"] == MERGED and not evidence_inside(root, history, item):
+        if item["step"] in (MERGED, DONE) and history.named(item):
+            left = history.pending(item)
+            if left:
+                skip = {data["integrate"], f"origin/{data['integrate']}"}
+                names = sorted({b for c in left for b in branches_with(root, c.sha) if b not in skip})
+                partly.append(f"일부만 합쳐짐: #{item['id']} {item['title']} — 남은 분기 {', '.join(names[:3]) or '?'}(커밋 {len(left)}개)")
+        if item["step"] == MERGED and not evidence_inside(root, history, item):
             outside = history.outside.get(item["id"], [])
             if item["id"] not in moved and not outside:
                 imported.append(item["id"])
@@ -146,9 +149,11 @@ def check_steps(root: Path, history: History, data: dict, report: Report) -> Non
     report.add("① 구현 커밋이 있는데 '할 일'", started, "board sync가 올림. 안 올라가면 board where N")
     report.add(f"② '합쳐짐'인데 통합 분기({data['integrate']})에 근거 없음", missing,
                "board where N으로 보고, 아직 안 들어갔으면 board set N --step 만드는 중. sync는 단계를 내리지 않음")
+    report.add("②-1 일부만 합쳐짐(같은 번호의 커밋이 다른 분기에 남음)", partly,
+               "남은 분기를 합치거나 board set N --step 만드는 중. sync는 남은 커밋이 있으면 합쳐짐으로 올리지 않음")
     if imported:
         listed = " ".join(f"#{n}" for n in imported[:30]) + (f" 외 {len(imported) - 30}개" if len(imported) > 30 else "")
-        report.parts[-1][1].insert(0, f"(넣을 때부터 '합쳐짐'인 옛 항목 {len(imported)}개는 근거를 못 찾아도 세지 않음: {listed})")
+        report.parts[-2][1].insert(0, f"(넣을 때부터 '합쳐짐'인 옛 항목 {len(imported)}개는 근거를 못 찾아도 세지 않음: {listed})")
 
 
 def decision_lines(project: Project, data: dict) -> list[str]:
@@ -296,7 +301,7 @@ class Place:
 
 def place(root: Path, history: History, commit: Commit, integrate: str, main: str) -> Place:
     inside = "있음" if commit.sha in history.inside else "내용 들어 있음(커밋 번호 다름)" if same_content(root, commit, history.base) else "없음"
-    branches = [b for b in branches_with(root, commit.sha) if b != integrate]
+    branches = [b for b in branches_with(root, commit.sha) if b not in (integrate, f"origin/{integrate}")]
     return Place(commit, inside, is_ancestor(root, commit.sha, main), branches)
 
 
