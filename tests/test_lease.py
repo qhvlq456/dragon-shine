@@ -245,8 +245,9 @@ class LeaseTests(test_crew.WorktreeTests):
         self.pool("take", "b")
         self.assertIn("⚠⚠ [임대 상한 넘음] pool_a(a 남은 60분, 상한 20분, 이유: 긴 측정) ← 기다림: b", self.pool("show")[1])
         self.pool("free")
+        self.pool("leave", "b")
         self.setting(editors={"pool": 1, "leaseMaxMinutes": 90})
-        self.pool("take")
+        self.assertEqual(self.pool("take")[0], 0)
         self.assertEqual(self.pool("keep", "a", "--minutes", "60", "--why", "캡처")[0], 0, "상한은 설정으로 바꾼다")
 
     # ---------- 에디터 꺼짐·설정 밖 자리 ----------

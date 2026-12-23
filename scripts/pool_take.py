@@ -207,12 +207,12 @@ def keep_mine(root: Path, who: str, only: str | None, minutes: int | None, why: 
         return 2
     cap = lease.max_minutes(root)
     over = " ".join((reason or "").split())
-    if minutes > cap and not over:
-        # 2026-12-23: 한 세션이 60분을 잡아 뒤 묶음 넷이 기다렸다
-        say(f'[막음] 상한 {cap}분(설정 editors.leaseMaxMinutes)을 넘는 임대는 --reason "<왜 {cap}분으로 모자란지>"가 있어야 함. '
-            "시험만이면 자리를 풀고 pool submit")
-        return 2
     for slot in pool_slots.my_slots(root, who, only)[:1]:
+        if minutes > cap and not over:
+            # 2026-12-23: 한 세션이 60분을 잡아 뒤 묶음 넷이 기다렸다
+            say(f'[막음] 상한 {cap}분(설정 editors.leaseMaxMinutes)을 넘는 임대는 --reason "<왜 {cap}분으로 모자란지>"가 있어야 함. '
+                "시험만이면 자리를 풀고 pool submit")
+            return 2
         if pool_slots.outside(root, slot):
             say(f"[막음] {slot}은 설정 밖 자리라 임대를 늘리지 않음. 다 쓰면 바로 pool free")
             return 1
