@@ -144,7 +144,7 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(out["a"].status, "통과")
         self.assertNotIn("play", editor.calls)
 
-    AREAS = {"playmodeAll": "Game.Tests", "playmodePaths": ["Assets"], "playmodeCommon": ["CommonPlay"], "areas": {
+    AREAS = {"areaMode": "changed", "playmodeAll": "Game.Tests", "playmodePaths": ["Assets"], "playmodeCommon": ["CommonPlay"], "areas": {
         "전투": {"paths": ["Assets/Battle/"], "playmode": ["BattlePlay", "SkillPlay"]},
         "UI": {"paths": ["Assets/Ui/", "Assets/Art/*.png"], "playmode": ["UiPlay"]},
         "시험": {"paths": ["Assets/Tests/"], "playmode": []}}}
@@ -186,7 +186,7 @@ class BatchTests(unittest.TestCase):
         self.assertNotIn("이미", out["a"].note)
 
     def test_without_the_area_table_whole_playmode_runs_and_is_kept(self) -> None:
-        config = {"playmodeAll": "Game.Tests", "playmodePaths": ["Assets"], "playmodeCommon": ["CommonPlay"]}
+        config = {"areaMode": "changed", "playmodeAll": "Game.Tests", "playmodePaths": ["Assets"], "playmodeCommon": ["CommonPlay"]}
         out, names = self.play_names([self.branch("a", "Battle/A.cs", "a")], config)
         self.assertEqual(names, ["Game.Tests"])
         self.assertTrue(batch.full_passed(self.repo, self.repo, out["a"].ref, {**self.CONFIG, **config}))
@@ -236,6 +236,76 @@ class BatchTests(unittest.TestCase):
         out, names = self.play_names([self.branch("a", "Other/A.cs", "a")], config)
         self.assertEqual((out["a"].status, names), ("통과", []))
         self.assertTrue(batch.full_passed(self.repo, self.repo, out["a"].ref, {**self.CONFIG, **config}), "PlayMode가 볼 것이 없는 묶음은 지금처럼 기록")
+
+    def test_switch_off_keeps_todays_whole_run_and_output(self) -> None:
+        off = {key: value for key, value in self.AREAS.items() if key != "areaMode"}
+        for config in (off, {**off, "areaMode": "all"}):
+            out, names = self.play_names([self.branch(f"a{len(config)}", "Battle/A.cs", f"a{len(config)}")], config)
+            plain, plain_names = self.play_names([self.branch(f"b{len(config)}", "Battle/A.cs", f"b{len(config)}")], {"playmodeAll": "Game.Tests", "playmodePaths": ["Assets"]})
+            mine, theirs = out[f"a{len(config)}"], plain[f"b{len(config)}"]
+            self.assertEqual(names, ["Game.Tests"], "분야 표가 있어도 스위치가 꺼져 있으면 전체")
+            self.assertEqual((names, mine.status, mine.note, mine.total), (plain_names, theirs.status, theirs.note, theirs.total), "분야 표 없을 때와 출력이 같음")
+            self.assertNotIn("돎", mine.note)
+            self.assertTrue(batch.full_passed(self.repo, self.repo, mine.ref, {**self.CONFIG, **config}))
+
+    def area_run(self, subs: list, config: dict, rules: dict | None = None) -> tuple[dict, list[str], FakeEditor]:
+        editor = FakeEditor(self.tree, rules or {"T.One": lambda tree: None})
+        names, plain = [], editor.run_playmode
+        editor.run_playmode = lambda name: names.append(name) or plain(name)
+        return batch.run_batch(self.repo, self.tree, "main", subs, editor, {**self.CONFIG, **config}), names, editor
+
+    def test_scope_line_names_the_areas_that_ran(self) -> None:
+        out, _ = self.play_names([self.branch("a", "Battle/A.cs", "a")], self.AREAS)
+        self.assertTrue(out["a"].note.startswith("분야만 돎(전투·공통)"), out["a"].note)
+        subs = [self.branch("b", "Battle/B.cs", "b"), self.branch("c", "Ui/C.cs", "c")]
+        out, _ = self.play_names(subs, self.AREAS)
+        self.assertTrue(out["b"].note.startswith("분야만 돎(전투·UI·공통)"), "여러 사람 묶음은 분야의 합")
+
+    def test_file_of_no_area_makes_it_whole_and_says_which(self) -> None:
+        subs = [self.branch("a", "Battle/A.cs", "a")] + [self.branch(f"x{n}", f"Framework/F{n}.cs", "x") for n in range(4)]
+        out, names = self.play_names(subs, self.AREAS)
+        self.assertEqual(names, ["Game.Tests"])
+        self.assertTrue(out["a"].note.startswith("전체 돎(분야 밖 파일: Assets/Framework/F0.cs, Assets/Framework/F1.cs, Assets/Framework/F2.cs 외 1개)"), out["a"].note)
+
+    def test_integrate_check_is_always_whole(self) -> None:
+        for who, branch in (("main", "x"), ("메인", "main")):
+            sub = self.branch(f"m{len(who)}", "Battle/A.cs", who)
+            sub.who, sub.branch = who, branch
+            out, names, _ = self.area_run([sub], self.AREAS)
+            self.assertEqual(names, ["Game.Tests"], "통합 검증은 스위치와 상관없이 전체")
+            self.assertTrue(out[who].note.startswith(f"전체 돎(통합 검증: {who})"), out[who].note)
+            self.assertTrue(batch.full_passed(self.repo, self.repo, out[who].ref, {**self.CONFIG, **self.AREAS}))
+        sub = self.branch("lead", "Battle/A.cs", "lead")
+        out, names, _ = self.area_run([sub], {**self.AREAS, "fullWho": ["lead"]})
+        self.assertEqual(names, ["Game.Tests"], "설정의 통합 검증 이름")
+
+    EDIT = {"T.Battle.One": lambda tree: None, "T.Ui.One": lambda tree: None, "T.Common.One": lambda tree: None, "T.Mine.One": lambda tree: None}
+
+    def edit_areas(self, ui_edit: bool) -> dict:
+        areas = {"전투": {**self.AREAS["areas"]["전투"], "editmode": ["T\\.Battle"]}, "UI": dict(self.AREAS["areas"]["UI"])}
+        if ui_edit:
+            areas["UI"]["editmode"] = ["T\\.Ui"]
+        return {**self.AREAS, "areas": areas, "editmodeCommon": ["T\\.Common"]}
+
+    def test_editmode_column_narrows_editmode_to_the_area_and_common(self) -> None:
+        out, _, editor = self.area_run([self.branch("a", "Battle/A.cs", "a", filters=["T.Mine"])], self.edit_areas(False), self.EDIT)
+        self.assertEqual((out["a"].status, out["a"].total, editor.calls.count("some"), editor.calls.count("full")), ("통과", 3, 1, 0), "전투·공통·내 필터만")
+        self.assertIsNone(batch.full_passed(self.repo, self.repo, out["a"].ref, {**self.CONFIG, **self.AREAS}))
+
+    def test_area_without_editmode_column_runs_whole_editmode(self) -> None:
+        for subs, ui_edit in (([self.branch("a", "Ui/A.cs", "a")], False), ([self.branch("b", "Battle/B.cs", "b"), self.branch("c", "Ui/C.cs", "c")], False)):
+            out, names, editor = self.area_run(subs, self.edit_areas(ui_edit), self.EDIT)
+            self.assertEqual((editor.calls.count("full"), out[subs[0].who].total), (1, 4), "칸이 없는 분야가 하나라도 끼면 EditMode 전체")
+            self.assertNotIn("Game.Tests", names, "PlayMode는 그래도 분야만")
+        out, _, editor = self.area_run([self.branch("d", "Battle/D.cs", "d"), self.branch("e", "Ui/E.cs", "e")], self.edit_areas(True), self.EDIT)
+        self.assertEqual((editor.calls.count("some"), out["d"].total), (1, 3), "둘 다 칸이 있으면 합")
+
+    def test_area_with_empty_editmode_skips_editmode(self) -> None:
+        config = {**self.AREAS, "areas": {"전투": {**self.AREAS["areas"]["전투"], "editmode": []}}}
+        out, names, editor = self.area_run([self.branch("a", "Battle/A.cs", "a")], config, self.EDIT)
+        self.assertEqual((out["a"].status, editor.calls.count("some") + editor.calls.count("full")), ("통과", 0))
+        self.assertIn("EditMode는 돌지 않음", out["a"].note)
+        self.assertEqual(names, ["CommonPlay", "BattlePlay", "SkillPlay"])
 
     def test_playmode_holds_off_heavy_tests_until_it_ends(self) -> None:
         def playing() -> int:
