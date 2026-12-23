@@ -18,15 +18,28 @@ from tell import say
 PURE_TIMEOUT_SECONDS = 1200  # 유니티 없는 시험 326번 중 가장 긴 것이 8분(2026-12-21)
 
 
+def compile_commands(config: dict) -> list[str]:
+    """설정 batch.quickCompile: 에디터 없이 유니티 쪽 코드를 컴파일해 보는 명령(글 하나 또는 목록, 차례로)."""
+    steps = config.get("quickCompile") or []
+    return [steps] if isinstance(steps, str) else [s for s in steps if isinstance(s, str) and s.strip()]
+
+
+def compile_errors(text: str) -> str:
+    """컴파일 출력에서 오류 줄만(같은 줄 되풀이는 하나로). 오류 줄이 없으면 끝부분."""
+    lines = list(dict.fromkeys(line.strip() for line in text.splitlines() if " error " in line or ": error" in line))
+    return ("\n".join(lines) if lines else text.strip())[-3000:]
+
+
 def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str, baked: bool = False) -> str | None:
     """유니티 없이 되는 시험을 먼저 통과해야 올릴 수 있다. 같은 내용이 통과했으면 건너뛴다. 실패면 이유.
     baked = 그 시험이 보지 않는 파일(구운 씬 등)은 바뀌어 있어도 된다."""
     command = config.get("quickTest")
-    if not command:
+    compiles = compile_commands(config)
+    if not command and not compiles:
         return None
     content = quick.key(cwd, sha, config)
     key = "quick:" + content
-    results = cwd / config["quickResults"] if config.get("quickResults") else None
+    results = cwd / config["quickResults"] if command and config.get("quickResults") else None
 
     def done() -> bool:
         return key in batch.read_passed(root) and (results is None or quick.has(root, content))
@@ -50,6 +63,18 @@ def quick_test(root: Path, cwd: Path, sha: str, config: dict, who: str, baked: b
                 return None
             if reason := changed():
                 return reason
+        for step in compiles:  # 유니티에서만 컴파일되는 코드의 오류를 줄에 서기 전에 잡는다(순수 시험은 그 파일을 안 읽음)
+            say(f"[묶음] 에디터 없는 컴파일 먼저: {step}")
+            with pool_log.Timer(root, "", who)("에디터 없는 컴파일"):
+                code = seat.run(shlex.split(step), cwd, out, PURE_TIMEOUT_SECONDS)
+            if code != 0:
+                out.seek(0)
+                return "에디터 없는 컴파일 실패(줄에 세우지 않음):\n" + compile_errors(out.read().decode("utf-8", errors="replace"))
+            out.seek(0)
+            out.truncate()
+        if not command:
+            batch.remember_passed(root, key, 0)
+            return None
         say(f"[묶음] 유니티 없는 시험 먼저: {command}")
         if results:
             results.unlink(missing_ok=True)  # 이번 실행이 쓴 것만 믿는다

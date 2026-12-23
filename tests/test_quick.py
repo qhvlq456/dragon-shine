@@ -126,6 +126,34 @@ class QuickTests(unittest.TestCase):
         self.assertIsNotNone(self.quick_test(1, (("T.New", "One", "Passed"),)))
         self.assertIsNone(quick.covered(self.repo, self.repo, "HEAD", self.CONFIG))
 
+    def compile_run(self, code: int, quick_code: int = 0, with_test: bool = True) -> str | None:
+        self.script(quick_code, ())
+        body = self.repo / "Out" / "compile.py"
+        body.write_text("import pathlib,sys\npathlib.Path('Out/compiled').write_text('x')\n"
+                        "print('A.cs(80,13): error CS0103: x  [p.csproj]')\nprint('A.cs(80,13): error CS0103: x  [p.csproj]')\n"
+                        f"sys.exit({code})\n", encoding="utf-8")
+        config = {**self.config(), "quickCompile": [f'"{Path(sys.executable).as_posix()}" Out/compile.py']}
+        if not with_test:
+            config.pop("quickTest")
+        with contextlib.redirect_stdout(io.StringIO()), self.heavy():
+            return pure_test.quick_test(self.repo, self.repo, git(self.repo, "rev-parse", "HEAD"), config, "a")
+
+    def test_compile_error_stops_before_the_pure_tests_and_shows_only_error_lines(self) -> None:
+        said = self.compile_run(1)
+        self.assertTrue(said.startswith("에디터 없는 컴파일 실패"), said)
+        self.assertEqual(said.count("error CS0103"), 1, "같은 오류 줄은 하나로")
+        self.assertIsNone(quick.covered(self.repo, self.repo, "HEAD", self.CONFIG), "순수 시험은 돌지 않음")
+
+    def test_compile_pass_goes_on_to_the_pure_tests(self) -> None:
+        self.assertIsNotNone(self.compile_run(0, quick_code=1), "순수 시험 실패는 그대로 실패")
+        self.assertIsNone(self.compile_run(0, quick_code=0))
+
+    def test_compile_only_pass_is_remembered_for_the_same_content(self) -> None:
+        self.assertIsNone(self.compile_run(0, with_test=False))
+        (self.repo / "Out" / "compiled").unlink()
+        self.assertIsNone(self.compile_run(0, with_test=False))
+        self.assertFalse((self.repo / "Out" / "compiled").exists(), "같은 내용은 다시 컴파일하지 않음")
+
     def after_quick(self, code: int, rows: tuple, failed: bool = False) -> tuple[int, list, str]:
         skips = []
         editor = mock.Mock(run_tests=lambda groups, skip=None: skips.append(skip) or [batch.TestRow("T.B.Two", "Failed" if failed else "Passed", 0)])
