@@ -32,7 +32,7 @@ class DriftTests(unittest.TestCase):
         env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
         if when is not None:
             env["GIT_COMMITTER_DATE"] = env["GIT_AUTHOR_DATE"] = f"{int(when)} +0000"
-        return subprocess.run(["git", *args], cwd=self.repo, env=env, check=True, capture_output=True, text=True).stdout
+        return subprocess.run(["git", *args], cwd=self.repo, env=env, check=True, capture_output=True, text=True, encoding="utf-8").stdout
 
     def config(self, text: str) -> None:
         (self.repo / "shine.config.json").write_text(text, encoding="utf-8")
@@ -84,6 +84,39 @@ class DriftTests(unittest.TestCase):
         self.git("checkout", "-q", "main")
         self.assertEqual(drift.behind(self.repo, self.now), [])
         self.assertEqual(drift.describe(self.repo, self.now), [])
+
+    def test_branch_whose_content_already_landed_is_a_cleanup_candidate_not_late(self) -> None:
+        self.work("claude/old", 3, ago_days=2)
+        self.git("checkout", "-q", "int")
+        self.git("merge", "-q", "--squash", "claude/old")
+        self.git("commit", "-qm", "다시 쓴 병합")  # 내용은 같고 커밋 번호만 다름
+        self.git("checkout", "-q", "main")
+        found = drift.behind(self.repo, self.now)
+        self.assertEqual([(b.branch, b.landed, b.late) for b in found], [("claude/old", True, False)])
+        lines = drift.describe(self.repo, self.now)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("[내용 들어 있음·정리 후보] claude/old 3커밋"), lines[0])
+
+    def test_same_patch_after_the_integration_branch_moved_on_is_landed(self) -> None:
+        self.work("claude/pick", 1)
+        tree = self.repo / ".claude" / "worktrees" / "claude-pick"
+        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tree, check=True, capture_output=True, text=True).stdout.strip()
+        self.git("checkout", "-q", "int")
+        self.git("cherry-pick", sha)
+        (self.repo / "0.txt").write_text("통합에서 더 고침", encoding="utf-8")
+        self.git("commit", "-qam", "더 고침")
+        self.git("checkout", "-q", "main")
+        self.assertEqual([b.landed for b in drift.behind(self.repo, self.now)], [True], "git cherry가 같은 패치를 찾음")
+
+    def test_every_counts_local_branches_without_a_worktree(self) -> None:
+        self.git("branch", "claude/no-tree", "int")
+        self.git("checkout", "-q", "claude/no-tree")
+        (self.repo / "x.txt").write_text("x", encoding="utf-8")
+        self.git("add", "x.txt")
+        self.git("commit", "-qm", "일")
+        self.git("checkout", "-q", "main")
+        self.assertEqual(drift.behind(self.repo, self.now), [])
+        self.assertEqual([b.branch for b in drift.behind(self.repo, self.now, every=True)], ["claude/no-tree"])
 
     def test_long_list_is_cut_to_the_biggest(self) -> None:
         for i in range(drift.SHOWN + 2):
