@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 import shlex
 import shutil
 import subprocess
@@ -42,10 +43,11 @@ def playmode_args(test_args: str) -> tuple[list[str], bool]:
 
 
 def split_filters(args: list[str]) -> list[list[str]]:
-    """`--filter A,B,C`를 필터 하나씩의 인자 묶음으로 나눈다. 에디터 명령은 필터를 하나만 받는다."""
+    """`--filter A,B,C`를 필터 하나씩의 인자 묶음으로 나눈다. 에디터 명령은 필터를 하나만 받는다.
+    2026-12-24: `;`·`|`로 이으면 이름 하나로 넘어가 0개가 돌았다 — 쉼표처럼 나눈다."""
     for i, arg in enumerate(args[:-1]):
         if arg == "--filter":
-            names = [name.strip() for name in args[i + 1].split(",") if name.strip()]
+            names = [name.strip() for name in re.split(r"[,;|]", args[i + 1]) if name.strip()]
             return [[*args[:i + 1], name, *args[i + 2:]] for name in names] or [args]
     return [args]
 

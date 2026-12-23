@@ -354,6 +354,7 @@ class Batch:
         self.base = must(tree, "rev-parse", f"{base}^{{commit}}")
         self.out: dict[str, Outcome] = {}
         self.note: list[str] = []
+        self.own: dict[str, list[str]] = {}  # 한 분기에만 해당하는 메모: 그 분기 결과에만 붙인다
         self.scope: Scope | None = None  # None이면 분야 스위치가 꺼져 예전처럼 전체
 
     def wipe(self) -> None:
@@ -564,7 +565,7 @@ class Batch:
         for sub in subs:
             missing = [f for f in sub.filters if not any(re.search(f, name, re.IGNORECASE) for name in [*(r.name for r in rows), *skip])]
             if missing:
-                self.note.append(f"{sub.who}의 필터에 맞는 시험 없음: {', '.join(missing)}")
+                self.own.setdefault(sub.who, []).append(f"{sub.who}의 필터에 맞는 시험 없음: {', '.join(missing)}")
         total = len(rows) + sum(skip.values())
         if skip:
             self.note.append(f"유니티 없는 시험이 통과한 {sum(skip.values())}개는 에디터에서 뺌")
@@ -667,7 +668,7 @@ class Batch:
             failed = self.play_rows(sub.playmode)
             if failed:
                 self.out[sub.who] = Outcome("실패", "PlayMode 실패. 묶음 커밋에는 이 분기도 들어 있음", failed, stage="PlayMode")
-                self.note.append(f"PlayMode 실패한 분기가 묶음 커밋에 있음: {sub.who}")
+                self.own.setdefault(sub.who, []).append(f"PlayMode 실패한 분기가 묶음 커밋에 있음: {sub.who}")
             else:
                 rest.append(sub)
         return rest
@@ -699,8 +700,8 @@ def run_batch(root: Path, tree: Path, base: str, subs: list[Submission], editor:
     work = Batch(root, tree, base, editor, config, step or (lambda name: nullcontext()), say, pure)
     work.verify(subs)
     scope = [work.scope.line()] if work.scope else []  # 스위치가 꺼져 있으면 아무것도 덧붙이지 않는다
-    for outcome in work.out.values():
-        outcome.note = " / ".join(text for text in [*scope, outcome.note, *dict.fromkeys(work.note)] if text)
+    for who, outcome in work.out.items():
+        outcome.note = " / ".join(text for text in [*scope, outcome.note, *dict.fromkeys(work.note), *work.own.get(who, [])] if text)
     return work.out
 
 

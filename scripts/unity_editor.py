@@ -250,6 +250,9 @@ def wait_test_status(unity: str, tree: Path) -> int:
         say(f"[테스트] 전체 {summary.get('total', 0)} · 통과 {summary.get('passed', 0)} · 실패 {failed} · 건너뜀 {summary.get('skipped', 0)}")
         for name in re.findall(r'"fullName":"([^"]+)","status":"Failed"', out):
             say(f"  실패: {name}")
+        if not summary.get("total", 0):  # 2026-12-24: 거름에 맞는 시험이 없어 0개가 돌았는데 통과로 끝났다
+            say("[실패] 돈 시험이 0개 — --filter 이름을 확인(여럿은 쉼표로)")
+            return 1
         return 1 if failed else 0
     say(f"[실패] {TEST_TIMEOUT_SECONDS // 60}분 안에 테스트가 끝나지 않음(unity command test status로 확인)")
     return 1
