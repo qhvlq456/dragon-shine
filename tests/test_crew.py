@@ -360,7 +360,7 @@ class PoolTests(WorktreeTests):
 
     def test_submit_runs_one_batch_and_frees_the_slot(self) -> None:
         root = self.make_slots()
-        self.setting(batch={"integrate": "main"}, editors={"pool": 2})
+        self.setting(batch={"integrate": "main"}, editors={"pool": 2, "restartAboveGB": 0})  # 진짜 unity status를 부르지 않게
         git(self.repo, "remote", "add", "origin", root)
         git(self.repo, "fetch", "-q", "origin")
         runs: list[object] = []
@@ -398,7 +398,8 @@ class PoolTests(WorktreeTests):
     def batches(self, free_gb: float = 99, **editors):
         """묶음을 돌릴 준비. 돌려주는 during에 할 일을 넣으면 그 이름의 묶음이 시험을 도는 도중에 부른다. runs = 시험이 돈 자리."""
         root = self.make_slots()
-        self.setting(batch={"integrate": "main"}, editors={"pool": 2, **editors})
+        # 다시 켜기(restartAboveGB)는 끈다: 켜 두면 묶음 끝마다 진짜 unity status를 불러 PC에 도는 에디터에 따라 느려진다(test_editor_memory가 따로 봄)
+        self.setting(batch={"integrate": "main"}, editors={"pool": 2, "restartAboveGB": 0, **editors})
         git(self.repo, "remote", "add", "origin", root)
         during, runs = {}, []
 
