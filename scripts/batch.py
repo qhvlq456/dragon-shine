@@ -2,7 +2,7 @@
 
 결과를 기다리는 세션 가운데 하나가 빈 자리를 잡아, 그때까지 올라온 것을 한 묶음으로 돌린다.
 빈 자리가 또 있으면 그다음 올라온 것은 다른 세션이 그 자리에서 동시에 돌린다(자리마다 묶음 하나).
-합침 → 새로 고침·컴파일 → 굽기(필요할 때) → 전체 EditMode → 실패한 분기만 빼고 실패했던 시험만 다시.
+합침 → 새로 고침·컴파일 → 굽기(필요할 때) → 전체 EditMode → 실패한 분기만 빼고 실패했던 시험만 다시 → PlayMode(바뀐 분야와 공통, 가릴 수 없으면 전체).
 결과 커밋은 refs/heads/batch/<올린 이들>에 남는다(같은 이름이 있으면 -2, -3). push는 하지 않는다.
 """
 
@@ -304,6 +304,16 @@ def changed_files(tree: Path, base: str, sub: Submission) -> set[str]:
     return {line for line in patient(tree, "diff", "--name-only", f"{base}...{sub.sha}").stdout.splitlines() if line}
 
 
+def in_pattern(path: str, pattern: str) -> bool:
+    """'/'로 끝나면 그 폴더 아래 전부, 아니면 파일 이름 무늬."""
+    return path.startswith(pattern) if pattern.endswith("/") else fnmatch.fnmatch(path, pattern)
+
+
+def areas_of(path: str, areas: dict) -> list[str]:
+    """그 파일이 속한 분야 이름들(설정 areas의 paths). 없으면 빈 목록."""
+    return [name for name, area in areas.items() if any(in_pattern(path, pattern) for pattern in area.get("paths", []))]
+
+
 def score(name: str, message: str, sub: Submission, files: set[str]) -> int:
     """실패한 시험이 이 분기 것일 가능성. 필터가 맞음 > 시험 파일을 고침 > 실패 글에 고친 파일이 나옴."""
     points = 4 if any(f.lower() in name.lower() for f in sub.filters + sub.playmode) else 0
@@ -389,12 +399,15 @@ class Batch:
         must(self.tree, "commit", "-qm", "묶음 생성물: 에디터가 만든 " + ("씬·프리팹·.meta" if baked else ".meta") + "\n\n현황판: 없음")
         self.note.append(f"생성물 {len(paths)}개 포함")
 
+    def bakes(self, subs: list[Submission]) -> bool:
+        return (self.rebake or any(s.bake for s in subs)) and bool(self.config.get("bake"))
+
     def build(self, subs: list[Submission]) -> str | None:
         """합친 코드를 에디터에 올리고 필요하면 굽고, 시험 직전에 돌릴 코드를 돌린다. 실패면 이유."""
         problem = self.editor.prepare()
         if problem:
             return problem
-        baked = (self.rebake or any(s.bake for s in subs)) and bool(self.config.get("bake"))
+        baked = self.bakes(subs)
         if baked:
             problem = self.editor.bake(self.config["bake"])
             if problem:
@@ -502,30 +515,57 @@ class Batch:
         failed = self.failures(rows)
         if failed:
             subs = self.settle(subs, failed, [n for n, _ in failed])
-        else:
+        plan = self.play_plan(subs)  # 이름 올린 시험이 떨어져도 그 분기는 묶음에 남으므로, 여기 합쳐진 분기 모두로 정한다
+        if not failed and not plan[1]:  # 분야만 도는 묶음은 전체 통과로 남기지 않는다(main push 지킴이가 이 기록을 본다)
             for key in {content_key(self.tree, "HEAD", paths), source_key} - {""}:
                 remember_passed(self.root, key, total)
         with heavy.playing("묶음") if any(s.playmode for s in subs) or self.config.get("playmodeAll") else contextlib.nullcontext():
-            subs = self.play_all(self.play(subs))
+            subs = self.play_all(self.play(subs), *plan)
         self.accept(subs, total)
 
-    def play_all(self, subs: list[Submission]) -> list[Submission]:
-        """화면·코드가 바뀐 묶음은 이름을 안 올려도 PlayMode 전체를 돈다.
-        2026-12-20: 이름을 올린 것만 돌아, 창이 안 열리는 결함이 EditMode 전체 통과로 지나갔다."""
-        name = self.config.get("playmodeAll", "")
+    def play_plan(self, subs: list[Submission]) -> tuple[list[str], list[str]]:
+        """이름을 안 올려도 돌 PlayMode 시험 이름과 고른 분야. 분야가 비었으면 전체(playmodeAll)이거나 돌 것이 없다.
+        분야 표(areas)가 있고 바뀐 파일이 모두 어느 분야에 속할 때만 그 분야들과 공통(playmodeCommon)으로 좁힌다.
+        굽는 묶음에서는 구운 파일(generated)을 보지 않는다: 합친 원본으로 다시 구우므로 원본의 분야를 따른다."""
+        whole = self.config.get("playmodeAll", "")
+        if not subs or not whole:
+            return [], []
         paths = tuple(self.config.get("playmodePaths", ["Assets"]))
-        if not subs or not name:
+        areas = self.config.get("areas") or {}
+        files = {f for s in subs for f in changed_files(self.tree, self.base, s)}
+        seen = {f for f in files if f.startswith(paths) or areas_of(f, areas)}
+        if not seen:
+            return ([whole] if any(s.bake for s in subs) else []), []
+        if self.bakes(subs):
+            seen = {f for f in seen if not any(fnmatch.fnmatch(f, pattern) for pattern in self.config.get("generated", []))}
+        found = [areas_of(f, areas) for f in seen]
+        if not found or not all(found):
+            return [whole], []
+        picked = [name for name in areas if any(name in mine for mine in found)]
+        names = [*self.config.get("playmodeCommon", []), *(test for name in picked for test in areas[name].get("playmode", []))]
+        return list(dict.fromkeys(names)), picked
+
+    def play_all(self, subs: list[Submission], names: list[str], picked: list[str]) -> list[Submission]:
+        """화면·코드가 바뀐 묶음은 이름을 안 올려도 PlayMode를 돈다: 바뀐 분야와 공통만, 분야를 가릴 수 없으면 전체.
+        2026-12-20: 이름을 올린 것만 돌아, 창이 안 열리는 결함이 EditMode 전체 통과로 지나갔다."""
+        if not subs:
             return subs
-        if not any(s.bake or any(f.startswith(paths) for f in changed_files(self.tree, self.base, s)) for s in subs):
-            return subs
-        with self.step("시험"):
-            rows = self.editor.run_playmode(name)
-        failed = [(name, "돌지 않음")] if not rows else self.failures(rows)
+        scope = "전체"
+        if picked:
+            scope = f"분야({', '.join(picked)}·공통)"
+            ran = {name.lower() for sub in subs for name in sub.playmode}
+            names = [name for name in names if name.lower() not in ran]
+            self.note.append(f"PlayMode는 바뀐 {scope}만 돎: 전체 통과 기록 아님(통합 뒤 전체 시험에서 나머지 분야를 봄)")
+        failed = []
+        for name in names:
+            with self.step("시험"):
+                rows = self.editor.run_playmode(name)
+            failed += [(name, "돌지 않음")] if not rows else self.failures(rows)
         if not failed:
             return subs
         for sub in subs:
-            self.out[sub.who] = Outcome("실패", "PlayMode 전체 실패(누구 것인지 가리지 않음, 통합 분기에 원래 있던 실패일 수 있음)", failed, stage="PlayMode")
-        self.note.append(f"PlayMode 전체 실패 {len(failed)}개")
+            self.out[sub.who] = Outcome("실패", f"PlayMode {scope} 실패(누구 것인지 가리지 않음, 통합 분기에 원래 있던 실패일 수 있음)", failed, stage="PlayMode")
+        self.note.append(f"PlayMode {scope} 실패 {len(failed)}개")
         return []
 
     def play(self, subs: list[Submission]) -> list[Submission]:
