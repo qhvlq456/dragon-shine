@@ -22,6 +22,7 @@ description: 확정본과 옛것을 나눈다. 사람이 확정한 그림·시�
 2. `approved add <종류>/<id> <파일이나 폴더> --why "날짜와 사용자 말"`. 있던 확정본은 도구가 휴지통으로 보내고 새것으로 바꾼다.
 3. `approved sweep <그 시안 폴더>`로 남은 것을 보고 `--do`로 치운다. 아직 정하지 않은 안은 `--keep`.
 4. `approved check`가 통과해야 끝난 것이다.
+5. 현황판 항목의 시안 칸을 확정본 하나로: `shine.py board set N --draft 합격 --draft-path <확정본 경로>`(반려면 `--draft 반려`). 칸의 뜻은 dragon-shine-planning `references/board.md` 1-3장.
 
 ## 3. 확정본을 보고 만들 때
 - 시작 전에 `approved is <본으로 쓸 파일>`. "확정본 아님"이면 멈추고 확정본 폴더에서 다시 고른다. 이름과 날짜로 짐작하지 않는다.
