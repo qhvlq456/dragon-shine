@@ -92,9 +92,12 @@ class Ticket:
         os.ftruncate(self.handle, 0)
         os.write(self.handle, json.dumps(self.info, ensure_ascii=False).encode("utf-8"))
 
-    def start(self) -> str:
-        """시작할 수 있으면 '도는 중'으로 적고 빈 글, 아니면 기다리는 이유."""
+    def start(self, slots: int | None = None) -> str:
+        """시작할 수 있으면 '도는 중'으로 적고 빈 글, 아니면 기다리는 이유. slots를 주면 이 표의 동시 수를 그 값으로 고쳐 적는다."""
         with locked(folder() / "state"):
+            if slots and slots != self.info["slots"]:
+                self.info["slots"] = slots
+                self.write()
             queue = live(QUEUE)
             reason = blocked_by(self.path, queue, live(PLAY))
             if not reason:
@@ -169,14 +172,24 @@ def seat(who: str, what: str, limit: Callable[[], Limit], say: Callable[[str], N
     ticket = Ticket(QUEUE, who, what, wanted.slots)
     try:
         begun, told = time.monotonic(), ""
-        while reason := ticket.start():
+        while reason := ticket.start(wanted.slots):
             if reason != told:
                 say(f"[무거운 시험] 기다림: {reason}")
                 told = reason
             time.sleep(POLL_SECONDS)
+            wanted = fresh(limit, wanted)
         yield Seat(str(ticket.path), time.monotonic() - begun if told else 0, lane_threads(mine, wanted.threads, ticket.info["lane"]))
     finally:
         ticket.drop()
+
+
+def fresh(limit: Callable[[], Limit], last: Limit) -> Limit:
+    """기다리는 동안 설정을 다시 읽는다. 2026-12-23: 동시 수를 2로 올렸는데 그 전에 줄에 선 표가 1을 들고 있어
+    맨 앞 표 뒤로 모두 하나씩만 돌았다. 설정을 못 읽으면 앞 값을 그대로 쓴다."""
+    try:
+        return limit()
+    except settings.SettingError:
+        return last
 
 
 # ---------- 제한 ----------

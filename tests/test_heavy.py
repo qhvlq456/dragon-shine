@@ -207,6 +207,22 @@ class HeavyTests(unittest.TestCase):
         self.go.touch()
         self.assertEqual([child.wait(WAIT_SECONDS) for child in (*both, third)], [0, 0, 0])
 
+    # 2026-12-23: 동시 수를 2로 올렸는데 그 전에 줄에 선 표가 1을 들고 있어 하나씩만 돌았다
+    def test_raised_slots_reach_a_seat_already_waiting(self) -> None:
+        first = self.mark("a", self.go)
+        self.assertTrue(until(lambda: self.lines() == ["a 시작"]))
+        second = self.mark("b")
+        self.assertTrue(until(lambda: "b(앞에 a)" in heavy.describe()), heavy.describe())
+        self.setting('{"heavy": {"slots": 2, "threads": 1}}')
+        self.assertTrue(until(lambda: "b 시작" in self.lines()), "올린 동시 수를 기다리던 쪽이 읽어 같이 돈다: " + heavy.describe())
+        self.go.touch()
+        self.assertEqual([child.wait(WAIT_SECONDS) for child in (first, second)], [0, 0])
+
+    def test_unreadable_setting_while_waiting_keeps_the_last_numbers(self) -> None:
+        def broken() -> heavy.Limit:
+            raise heavy.settings.SettingError("없음")
+        self.assertEqual(heavy.fresh(broken, heavy.Limit(2, 3)), heavy.Limit(2, 3))
+
     def test_missing_or_bad_numbers_stop_and_say_where_to_write(self) -> None:
         for text in ("{}", '{"heavy": {"slots": 1}}', '{"heavy": {"slots": 0, "threads": 2}}', '{"heavy": {"slots": 1, "threads": "2"}}',
                      '{"heavy": {"slots": true, "threads": 2}}'):
