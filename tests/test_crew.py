@@ -200,6 +200,13 @@ class PoolTestHelpersTests(unittest.TestCase):
     def test_comma_filter_becomes_one_run_each(self) -> None:
         self.assertEqual(pool_test.split_filters(["--mode", "editor", "--filter", "A, B"]), [["--mode", "editor", "--filter", "A"], ["--mode", "editor", "--filter", "B"]])
         self.assertEqual(pool_test.split_filters(["--mode", "editor"]), [["--mode", "editor"]])
+        # 12-24: ;·|로 이으면 이름 하나로 넘어가 0개가 돌았다 — 쉼표처럼 나눈다
+        self.assertEqual(pool_test.split_filters(["--filter", "A;B|C"]), [["--filter", "A"], ["--filter", "B"], ["--filter", "C"]])
+
+    def test_no_test_ran_is_a_failure(self) -> None:
+        done = 'status: completed\nsummary: {"total":0,"passed":0,"failed":0,"skipped":0,"inconclusive":0}\nresults: []\n'
+        with mock.patch.object(unity_editor, "answer", return_value=done), mock.patch.object(unity_editor.time, "sleep"):
+            self.assertEqual(unity_editor.wait_test_status("unity", Path(".")), 1)
 
     def test_test_status_parse(self) -> None:
         self.assertIsNone(unity_editor.parse_test_status("status: running\n"))

@@ -371,6 +371,17 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(seen, [("전체", 0), ("P.One", 1), ("P.Two", 1)])
         self.assertEqual(playing(), 0)
 
+    def test_branch_note_stays_with_that_branch(self) -> None:
+        # 12-24: 내용 분기의 PlayMode 실패 메모가 같이 실린 프레임워크 분기 결과에도 붙어 남의 실패로 읽혔다
+        editor = FakeEditor(self.tree, {"T.One": lambda tree: None})
+        editor.run_playmode = lambda name: [batch.TestRow(name, "Failed" if name == "P.Bad" else "Passed", 1, "깨짐")]
+        subs = [self.branch("a", "A.cs", "a", playmode=["P.Bad"]), self.branch("b", "B.cs", "b", filters=["NoSuchTest"])]
+        out = self.run_batch(subs, {}, editor)
+        self.assertIn("PlayMode 실패한 분기가 묶음 커밋에 있음: a", out["a"].note)
+        self.assertNotIn("묶음 커밋에 있음", out["b"].note)
+        self.assertIn("b의 필터에 맞는 시험 없음", out["b"].note)
+        self.assertNotIn("필터에 맞는 시험 없음", out["a"].note)
+
     def test_bake_runs_once_and_ignored_files_stay_out(self) -> None:
         subs = [self.branch("a", "A.cs", "a", bake=True), self.branch("b", "B.cs", "b", bake=True)]
         out = self.run_batch(subs, {"T.One": lambda tree: None})
