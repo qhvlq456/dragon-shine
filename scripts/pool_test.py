@@ -12,6 +12,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import batch
+import editor_stall
 import heavy
 import lease
 import pool_files
@@ -62,12 +63,41 @@ def run_pool_test(root: Path, who: str, only: str | None, test_args: str, branch
                 return 1
             if pool_slots.has_lease(slot, who):
                 lease.renew(lock, lease.minutes(root))
-            code = test_slot(root, slot, who, test_args, branch, rest)
+            code = watched_test(root, slot, who, test_args, branch, rest)
             after_test(root, slot, who, code, keep)
         return code
     say(f"[실패] {who}가 잡은 자리가 없습니다(먼저 pool take. 시험이 끝나면 저절로 풀리니 이어서 쓰려면 pool test --keep)")
     pool_take.tell_reclaimed(root, who)
     return 1
+
+
+def watched_test(root: Path, slot: str, who: str, test_args: str, branch: str | None, rest: bool) -> int:
+    """멈춤 지킴이를 걸고 시험한다. 에디터가 멈추면 로그 끝을 보이고 무인으로 닫았다 다시 켠 뒤 3(멈춤)."""
+    unity = shutil.which("unity") or "unity"
+    tree = pool_files.pool_paths(root, slot)[1]
+    try:
+        with unity_editor.watching(editor_stall.for_editor(unity, root, tree)):
+            return test_slot(root, slot, who, test_args, branch, rest)
+    except editor_stall.Stalled as stalled:
+        say(f"[멈춤] {slot} 에디터: {stalled.reason}\n  로그 끝:\n{stalled.tail}")
+        for note in editor_stall.recover(unity, root, tree):
+            say(f"  [복구] {note}")
+        return 3
+
+
+def failed_args(root: Path, who: str) -> list[str]:
+    """그 이름의 마지막 묶음 결과가 실패면, 실패한 시험만 다시 돌 --test-args(EditMode·PlayMode 따로). 아니면 빈 목록."""
+    rows = batch.history(root, who)
+    if not rows or rows[-1].get("status") == "통과":
+        return []
+    last = rows[-1]
+    edit, play = [], []
+    for name, _ in last.get("failures", []):
+        if name.startswith("[PlayMode] "):
+            play.append(name[len("[PlayMode] "):])
+        elif name != "컴파일·굽기":
+            (play if last.get("stage") == "PlayMode" else edit).append(name)
+    return [f"--mode {mode} --filter {shlex.quote(','.join(dict.fromkeys(names)))}" for mode, names in (("editmode", edit), ("playmode", play)) if names]
 
 
 def after_test(root: Path, slot: str, who: str, code: int, keep: bool) -> None:
@@ -156,7 +186,7 @@ def run_slot(root: Path, slot: str, who: str, test_args: str, rest: tuple[dict, 
             say(f"[테스트] {' '.join(one)}")
             sys.stdout.flush()
             with timer("시험"):
-                codes.append(subprocess.run([unity, "command", "test", "run", *one, *extra, "--project-path", str(tree)]).returncode)
+                codes.append(unity_editor.watched_run([unity, "command", "test", "run", *one, *extra, "--project-path", str(tree)]))
         return 1 if any(codes) else 0
     cmd = [unity, "command", "test", "run", *args, *extra, "--project-path", str(tree)]
     with heavy.playing(who):

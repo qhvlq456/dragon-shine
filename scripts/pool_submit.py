@@ -14,6 +14,7 @@ from pathlib import Path
 
 import batch
 import editor_memory
+import editor_stall
 import heavy
 import lock_file
 import memory
@@ -82,19 +83,32 @@ def lead_batch(root: Path, args: argparse.Namespace, base: str, config: dict) ->
                 raise RuntimeError(f"{slot}을 잡았는데 앞 묶음이 아직 돌고 있음")
             subs, results = batch.collect(root, slot), {}
         runs, riders = batch.unique(subs)
+        stuck = False
         try:
             say(f"[묶음] {slot}에서 {len(runs)}개 시작: {', '.join(s.who for s in runs)}"
                 + (" (같은 분기·커밋이라 같이 받음: " + ", ".join(f"{a}←{b}" for a, b in riders.items()) + ")" if riders else ""))
             sys.stdout.flush()
-            editor = unity_editor.UnityEditor(shutil.which("unity") or "unity", root, slot)
+            unity = shutil.which("unity") or "unity"
+            editor = unity_editor.UnityEditor(unity, root, slot)
             pure = functools.partial(pure_test.quick_test, root, editor.tree, config=config, who=pool_files.BATCH_WHO, baked=True)
-            results = batch.run_batch(root, editor.tree, base, runs, editor, config, editor.timer, say, pure)
+            with unity_editor.watching(editor_stall.for_editor(unity, root, editor.tree)):
+                results = batch.run_batch(root, editor.tree, base, runs, editor, config, editor.timer, say, pure)
+        except editor_stall.Stalled as stalled:  # 같은 커밋을 또 올리면 또 멈추므로 표시를 남기고, 결과를 넘긴 뒤 무인으로 되살린다
+            say(f"[멈춤] {slot} 에디터: {stalled.reason}")
+            batch.mark_stalled(root, runs, stalled.reason)
+            results = {s.who: batch.Outcome("멈춤", f"에디터 멈춤: {stalled.reason} / 로그 끝:\n{stalled.tail}", stage="멈춤") for s in subs}
+            stuck = True
         except Exception as error:  # 한 묶음이 깨져도 자리와 올린 세션을 붙잡아 두지 않는다
             say(f"[실패] 묶음이 멈춤: {error}")
             results = {s.who: batch.Outcome("오류", f"묶음이 멈춤: {error}") for s in subs}
         finally:
             for sub in subs:
                 batch.finish(root, slot, sub, results.get(sub.who) or results.get(riders.get(sub.who, "")) or batch.Outcome("오류", "결과가 없음"))
+            if stuck:  # 결과는 이미 넘겼다: 자리를 쥔 채 닫았다 다시 켜고 다음 묶음에 넘긴다
+                recovered = editor_stall.recover(shutil.which("unity") or "unity", root, pool_files.pool_paths(root, slot)[1])
+                for note in recovered:
+                    say(f"  [복구] {note}")
+                tell.announce(root, f"{slot} 에디터 멈춤 → " + " · ".join(recovered))
             restart_if_big(root, slot)  # 결과는 이미 넘겼다: 자리를 풀기 전에 불어난 에디터를 되돌린다
             with contextlib.redirect_stdout(io.StringIO()):
                 pool_take.free_mine(root, pool_files.BATCH_WHO, slot)
@@ -159,7 +173,8 @@ def submit(root: Path, args: argparse.Namespace) -> int:
         if reason:
             say(f"[실패] {reason}")
             return 1
-        put, said = batch.put(root, batch.Submission(args.who, branch, sha, pool_files.split_names(args.filter), pool_files.split_names(args.playmode), args.bake))
+        put, said = batch.put(root, batch.Submission(args.who, branch, sha, pool_files.split_names(args.filter), pool_files.split_names(args.playmode), args.bake),
+                              getattr(args, "stalled_ok", False))
         if not put:
             say(f"[막음] {said}")
             return 1

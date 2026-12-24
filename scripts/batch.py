@@ -55,7 +55,7 @@ class TestRow:
 
 @dataclass
 class Outcome:
-    status: str  # 통과 · 실패 · 충돌 · 오류
+    status: str  # 통과 · 실패 · 충돌 · 오류 · 멈춤 · 미룸(줄로 되돌아가 다음 묶음에서 돎)
     note: str = ""
     failures: list[tuple[str, str]] = field(default_factory=list)
     ref: str = ""
@@ -89,9 +89,37 @@ def batch_dir(root: Path, *parts: str) -> Path:
     return pool_files.folder(root, "batch", *parts)
 
 
-def put(root: Path, sub: Submission) -> tuple[bool, str]:
+def stalled_path(root: Path, sha: str) -> Path:
+    return batch_dir(root, "stalled", f"{sha}.json")
+
+
+def mark_stalled(root: Path, subs: list[Submission], reason: str) -> None:
+    """에디터를 멈추게 한 묶음의 커밋에 표시를 남긴다: 같은 커밋을 또 올리면 또 멈추므로 put이 거절한다(2026-12-24)."""
+    together = [sub.who for sub in subs]
+    for sub in subs:
+        shine_files.write_json(stalled_path(root, sub.sha), {"who": sub.who, "branch": sub.branch, "reason": reason,
+                                                              "together": together, "at": datetime.now().isoformat(timespec="seconds")})
+
+
+def stalled_reason(root: Path, sub: Submission) -> str | None:
+    path = stalled_path(root, sub.sha)
+    data = read_sub(path) if path.exists() else None
+    if not data:
+        return None
+    others = [who for who in data.get("together", []) if who != sub.who]
+    return (f"이 커밋({sub.sha[:8]})은 에디터 멈춤으로 끝났음({data.get('reason', '')}). 고친 새 커밋으로 올릴 것"
+            + (f". {', '.join(others)}와 같이 돈 묶음이었으니 내 탓이 아니면 메인에 알리고 --stalled-ok로 다시" if others else ""))
+
+
+def put(root: Path, sub: Submission, stalled_ok: bool = False) -> tuple[bool, str]:
     """올린다. 같은 이름이 같은 분기를 또 올리면 새 커밋으로 바꾼다. 무엇이 바뀌었는지 말로 돌려준다(#196).
-    아직 돌지 않은 다른 분기가 있으면 지우지 않고 올리지도 않는다(False). 받지 않은 앞 결과도 지우지 않는다."""
+    아직 돌지 않은 다른 분기가 있으면 지우지 않고 올리지도 않는다(False). 받지 않은 앞 결과도 지우지 않는다.
+    에디터를 멈추게 한 커밋은 stalled_ok 없이는 다시 받지 않는다."""
+    stalled = stalled_reason(root, sub)
+    if stalled and not stalled_ok:
+        return False, stalled
+    if stalled:
+        stalled_path(root, sub.sha).unlink(missing_ok=True)
     name = pool_files.file_of(sub.who)
     inbox = batch_dir(root, "inbox", name)
     waiting = json.loads(inbox.read_text(encoding="utf-8")) if inbox.exists() else None
@@ -182,7 +210,20 @@ def passed_commits(root: Path) -> list[str]:
     return json.loads(path.read_text(encoding="utf-8"))["commits"] if path.exists() else []
 
 
+def defer(root: Path, slot: str, sub: Submission) -> None:
+    """돌리지 않고 줄로 되돌린다(결과를 남기지 않아 올린 쪽은 그대로 기다린다). 그사이 새로 올린 것이 있으면 그것이 우선."""
+    here = batch_dir(root, "running", slot, pool_files.file_of(sub.who))
+    back = batch_dir(root, "inbox", here.name)
+    if back.exists() or not here.exists():
+        here.unlink(missing_ok=True)
+        return
+    back.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(here, back)
+
+
 def finish(root: Path, slot: str, sub: Submission, outcome: Outcome) -> None:
+    if outcome.status == "미룸":
+        return defer(root, slot, sub)
     if outcome.status == "통과":
         path = batch_dir(root, "passed-commits.json")
         with shine_files.locked(path):
@@ -368,7 +409,10 @@ class Batch:
         must(self.tree, "checkout", "-q", "--detach", self.base, undo=self.wipe)
         merged = []
         self.rebake = False
+        binaries: dict[str, str] = {}  # 이진 파일 → 먼저 합친 분기
         for sub in subs:
+            if drop_conflicts and self.same_binary(sub, binaries):
+                continue
             done = patient(self.tree, "merge", "-q", "--no-ff", "-m", f"합침(묶음): {sub.branch}", sub.sha, undo=self.wipe)
             if done.returncode == 0:
                 merged.append(sub)
@@ -385,6 +429,20 @@ class Batch:
             else:
                 self.out[sub.who] = Outcome("오류", f"합치지 못함. 그대로 다시 올릴 것: {clipped(done.stderr, 300)}", stage="합치기")
         return merged
+
+    def same_binary(self, sub: Submission, binaries: dict[str, str]) -> bool:
+        """앞서 합친 분기와 같은 이진 파일(xlsx 등)을 바꿨으면 이 분기를 다음 묶음으로 미룬다. 미뤘는지.
+        2026-12-24: 같은 xlsx를 두 분기가 같이 바꿔 합치기에서 둘 다 세 번 멈췄다. 앞 분기는 그대로 돈다."""
+        numstat = patient(self.tree, "diff", "--numstat", self.base, sub.sha).stdout.splitlines()  # 없는 커밋이면 합치기가 이유를 말한다
+        mine = [line.split("\t", 2)[2] for line in numstat if line.startswith("-\t-\t")]
+        both = [path for path in mine if path in binaries]
+        if both:
+            front = ", ".join(dict.fromkeys(binaries[path] for path in both))
+            self.out[sub.who] = Outcome("미룸", f"{front}와 같은 이진 파일을 바꿈: {', '.join(both[:5])}. 다음 묶음으로 미룸"
+                                        "(앞 분기가 통합에 들어가면 통합 분기를 합쳐 다시 올릴 것)", stage="합치기")
+            return True
+        binaries.update({path: sub.who for path in mine})
+        return False
 
     def keep_generated(self, files: list[str]) -> bool:
         """구운 파일끼리만 부딪혔으면 앞쪽 것을 두고 다시 굽는다(손으로 합치지 않음). 원본이 하나라도 있으면 False."""
@@ -571,7 +629,13 @@ class Batch:
             self.note.append(f"유니티 없는 시험이 통과한 {sum(skip.values())}개는 에디터에서 뺌")
         failed = self.failures(rows)
         if failed:
+            early = self.play_early(subs)
+            before = set(self.out)
             subs = self.settle(subs, failed, [n for n, _ in failed])
+            for who in set(self.out) - before:
+                if early and self.out[who].status == "실패":
+                    self.out[who].failures = [*self.out[who].failures, *early]
+                    self.out[who].stage = "EditMode·PlayMode"
         plan = self.play_plan(subs)
         if not failed and self.whole():  # 분야만 도는 묶음은 전체 통과로 남기지 않는다(main push 지킴이가 이 기록을 본다)
             for key in {content_key(self.tree, "HEAD", paths), source_key} - {""}:
@@ -660,6 +724,19 @@ class Batch:
         for sub in subs:
             self.out[sub.who] = Outcome("실패", f"PlayMode {scope} 실패(누구 것인지 가리지 {word}, 통합 분기에 원래 있던 실패일 수 있음)", failed, stage="PlayMode")
         return []
+
+    def play_early(self, subs: list[Submission]) -> list[tuple[str, str]]:
+        """EditMode가 떨어져도 합친 그대로 PlayMode까지 돌려 실패를 한 결과에 같이 담는다(batch.playAfterEditFail, 기본 켬).
+        2026-12-24: EditMode 실패면 PlayMode를 안 돌아 한 분기가 한 바퀴에 실패 하나씩 일곱 번 돌았다."""
+        if not self.config.get("playAfterEditFail", True):
+            return []
+        names = list(dict.fromkeys([*self.play_plan(subs), *(n for s in subs for n in s.playmode)]))
+        if not names:
+            return []
+        with heavy.playing("묶음"):
+            failed = self.play_rows(names)
+        self.note.append(f"EditMode가 떨어져도 PlayMode {len(names)}개를 돌림(실패 {len(failed)}개)")
+        return [(f"[PlayMode] {name}", message) for name, message in failed]
 
     def play(self, subs: list[Submission]) -> list[Submission]:
         """올라온 PlayMode 시험. 이름을 올린 분기만 책임진다(다시 합치지 않음)."""

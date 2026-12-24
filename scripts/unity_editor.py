@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import batch
+import editor_stall
 import pool_files
 import pool_log
 from gitcmd import clipped
@@ -36,17 +37,73 @@ BLANK_SCENE = ("UnityEditor.SceneManagement.EditorSceneManager.NewScene("
 BLANK_MARK = "blank-scene-open"
 BLANK_CHECK = ("var s = UnityEngine.SceneManagement.SceneManager.GetActiveScene(); "
                f"return s.path == \"\" && s.rootCount == 0 ? \"{BLANK_MARK}\" : \"other\";")
+WATCH_POLL_SECONDS = 15  # 오래 걸리는 명령을 기다리는 동안 멈춤 지킴이를 부르는 틈
+WATCHES: list = []  # 지금 일하는 동안 부를 멈춤 지킴이(watching으로 건다)
 REFRESH = "UnityEditor.AssetDatabase.Refresh(); return 0;"
 RESOLVE_AND_REFRESH = "UnityEditor.PackageManager.Client.Resolve(); UnityEditor.AssetDatabase.Refresh(); return 0;"
 
 
-def ask(unity: str, tree: Path, *args: str, timeout: float) -> subprocess.CompletedProcess[str] | None:
-    """그 폴더의 에디터에 명령을 보낸다. timeout초 안에 답이 없거나 부르지 못하면 None."""
+@contextlib.contextmanager
+def watching(watch):
+    """이 안에서 에디터를 기다리는 동안 watch()를 부른다. 이유를 돌려주면 editor_stall.Stalled로 멈춘다(2026-12-24)."""
+    WATCHES.append(watch)
     try:
-        return subprocess.run([unity, "command", *args, "--project-path", str(tree)], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=timeout)
-    except (subprocess.TimeoutExpired, OSError):
+        yield
+    finally:
+        WATCHES.remove(watch)
+
+
+def check_watch() -> None:
+    for watch in list(WATCHES):
+        reason = watch()
+        if reason:
+            log = getattr(watch, "log", None)
+            raise editor_stall.Stalled(reason, editor_stall.tail(log) if log else "")
+
+
+def ask(unity: str, tree: Path, *args: str, timeout: float) -> subprocess.CompletedProcess[str] | None:
+    """그 폴더의 에디터에 명령을 보낸다. timeout초 안에 답이 없거나 부르지 못하면 None.
+    멈춤 지킴이가 걸려 있으면 기다리는 동안 불러, 멈췄으면 명령을 끊고 editor_stall.Stalled."""
+    command = [unity, "command", *args, "--project-path", str(tree)]
+    if not WATCHES:
+        try:
+            return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+    try:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    except OSError:
         return None
+    end = time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                out, err = process.communicate(timeout=max(0.1, min(WATCH_POLL_SECONDS, end - time.monotonic())))
+                return subprocess.CompletedProcess(command, process.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                pass
+            if time.monotonic() >= end:
+                return None
+            check_watch()
+    finally:
+        if process.poll() is None:  # 시간이 넘었거나 멈춤: 기다리던 명령을 끊는다
+            process.kill()
+            process.communicate()
+
+
+def watched_run(command: list[str]) -> int:
+    """출력을 그대로 보이며 명령을 돌리고, 기다리는 동안 멈춤 지킴이를 부른다. 멈췄으면 끊고 editor_stall.Stalled."""
+    process = subprocess.Popen(command)
+    try:
+        while True:
+            try:
+                return process.wait(timeout=WATCH_POLL_SECONDS)
+            except subprocess.TimeoutExpired:
+                check_watch()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
 
 
 def answer(unity: str, tree: Path, *args: str) -> str:
@@ -199,6 +256,7 @@ def wait_compiled(unity: str, tree: Path) -> str | None:
     deadline = time.monotonic() + COMPILE_WAIT_SECONDS
     heard = time.monotonic()
     while time.monotonic() < deadline:
+        check_watch()
         out = answer(unity, tree, "console", "status")
         if '"compiling"' in out:
             heard = time.monotonic()
@@ -242,6 +300,7 @@ def wait_test_status(unity: str, tree: Path) -> int:
     deadline = time.monotonic() + TEST_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         time.sleep(TEST_STATUS_POLL_SECONDS)
+        check_watch()
         out = answer(unity, tree, "test", "status")
         summary = parse_test_status(out)
         if summary is None:  # 아직 돌거나, 플레이 모드에 들어가느라 에디터가 잠깐 답하지 않는다
@@ -262,10 +321,13 @@ class UnityEditor:
     """켜진 에디터 하나에 묶음 일을 시킨다."""
 
     def __init__(self, unity: str, root: Path, slot: str) -> None:
-        self.unity = unity
+        self.unity, self.root = unity, root
         self.lock, self.tree = pool_files.pool_paths(root, slot)
         self.timer = pool_log.Timer(root, slot, pool_files.BATCH_WHO)
         self.result = pool_files.folder(root, f"{slot}.tests.tsv")
+
+    def log_tail(self) -> str:
+        return " ⏎ ".join(editor_stall.tail(editor_stall.log_path(self.root), 15).splitlines())[-1500:]
 
     def call(self, *args: str, timeout: float) -> subprocess.CompletedProcess[str]:
         done = ask(self.unity, self.tree, *args, "--timeout", str(int(timeout)), timeout=timeout + 60)
@@ -309,7 +371,7 @@ class UnityEditor:
         if not self.result.exists():
             say(f"[실패] 시험이 돌지 않음: {clipped(done.stderr or done.stdout, 500)}")
             return None
-        return parse_rows(self.result.read_text(encoding="utf-8"))
+        return parse_rows(self.result.read_text(encoding="utf-8"), self.log_tail)
 
     def run_playmode(self, name: str) -> list[batch.TestRow] | None:
         started = self.call("test", "run", "--mode", "playmode", "--filter", name, "--async-tests", "true", timeout=120)
@@ -325,10 +387,14 @@ class UnityEditor:
         return [batch.TestRow(n, "Failed", 0, text.strip()[:500]) for n in failed] or ([batch.TestRow(name, "Passed", 0)] if code == 0 else None)
 
 
-def parse_rows(text: str) -> list[batch.TestRow]:
+def parse_rows(text: str, log_tail=None) -> list[batch.TestRow]:
+    """결과 표를 줄로. 실패인데 문구가 비면 log_tail()(에디터 로그 끝)을 붙인다(2026-12-24: 문구 없이 떨어져 원인을 못 봄)."""
     rows = []
     for line in text.splitlines():
         cells = line.split("\t")
         if not line.startswith("#") and len(cells) >= 3:
-            rows.append(batch.TestRow(cells[2], cells[0], float(cells[1]), " ".join(cells[3:5]).strip()))
+            message = " ".join(cells[3:5]).strip()
+            if not message and cells[0] == "Failed" and log_tail:
+                message = f"(실패 문구 없음) 에디터 로그 끝: {log_tail()}"
+            rows.append(batch.TestRow(cells[2], cells[0], float(cells[1]), message))
     return rows

@@ -7,7 +7,7 @@ worktree rename 폴더 역할 브랜치 이름 바꾸기 + 폴더 옮기기(커�
 pure-test                유니티 없는 순수 시험(quickTest, dotnet)을 지금 커밋으로 돌리고 기록한다. 같은 커밋의 pool submit·pool test --rest는 통과한 것을 에디터에서 뺀다
 pool submit              시험은 이걸로: 분기를 올려 두면 다른 분기와 한 묶음으로 합쳐 에디터 한 번으로 시험하고 결과를 준다(batch.py)
 pool take|free|show|leave 자리 직접 잡기(캡처·플레이 확인·측정만). 없으면 대기 줄, 잡고 풀 때 패널 기록. 임대가 끝나면 남이 거둘 수 있다(lease.py)
-pool test                잡은 자리에서 시험하고 저절로 푼다(--keep이면 안 풂)
+pool test                잡은 자리에서 시험하고 저절로 푼다(--keep이면 안 풂, --failed-of 이름이면 마지막 묶음에서 실패한 것만)
 pool keep                도구 밖에서 오래 쓸 때 임대를 늘리고 이유를 남김(상한 editors.leaseMaxMinutes를 넘으면 --reason)
 pool run                 올린 submit이 끊겨 줄에 남은 묶음을 이어받아 줄이 빌 때까지 돌림
 pool setup               설정(editors.pool)보다 모자란 자리의 워크트리만 만들고 에디터 켜는 명령을 안내
@@ -43,6 +43,22 @@ import worktree  # noqa: E402
 from tell import say  # noqa: E402
 
 
+def failed_again(root: Path, args: argparse.Namespace) -> int:
+    """마지막 묶음에서 실패한 시험만 자리 임대 안에서 다시 돈다(2026-12-24: 고치는 동안 자리를 붙들고 전체를 다시 돌렸다)."""
+    if args.rest or args.test_args:
+        say("[실패] --failed-of는 --test-args·--rest와 같이 쓰지 않음")
+        return 2
+    runs = pool_test.failed_args(root, args.failed_of)
+    if not runs:
+        say(f"[실패] {args.failed_of}의 마지막 묶음 결과에 다시 돌 실패가 없음")
+        return 1
+    codes = []
+    for i, test_args in enumerate(runs):
+        say(f"[다시] {test_args}")
+        codes.append(pool_test.run_pool_test(root, args.who, args.slots, test_args, args.branch, args.keep or i < len(runs) - 1))
+    return max(codes)
+
+
 def cmd_pool(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     if getattr(args, "wait_minutes", 0) is None:
@@ -67,7 +83,12 @@ def cmd_pool(args: argparse.Namespace) -> int:
         if args.rest and args.test_args:
             say("[실패] --rest는 전체 EditMode용이라 --test-args와 같이 쓰지 않음")
             return 2
-        return pool_test.run_pool_test(root, args.who, args.slots, args.test_args or "", args.branch, args.keep, args.rest)
+        if args.failed_of:
+            return failed_again(root, args)
+        code = pool_test.run_pool_test(root, args.who, args.slots, args.test_args or "", args.branch, args.keep, args.rest)
+        if code and args.keep:
+            say("[경고] 실패한 채로 자리를 붙듦 — 고치는 동안은 pool free, 고친 뒤 pool test --failed-of로 실패한 것만")
+        return code
     if args.action == "keep":
         return pool_take.keep_mine(root, args.who, args.slots, args.minutes, args.why, args.reason)
     if args.action == "submit":
@@ -107,6 +128,8 @@ def build_parser() -> argparse.ArgumentParser:
     pool.add_argument("--wait-minutes", type=float, help="wait·submit·run: 이 시간 안에 안 되면 끝냄(기본 wait 60분, submit·run 240분)")
     pool.add_argument("--poll-seconds", type=float, default=30, help="wait: 다시 볼 간격(사람·AI 턴이 아니라 이 스크립트가 봄)")
     pool.add_argument("--test-args", help='test에서 unity test에 넘길 인자, 예: "--mode editor --filter UiFinish,ShopRules"(쉼표로 여러 개, 새로 고침은 한 번)')
+    pool.add_argument("--failed-of", help="test: 그 이름의 마지막 묶음 결과에서 실패한 시험만 다시 돈다(EditMode·PlayMode 따로)")
+    pool.add_argument("--stalled-ok", action="store_true", help="submit: 에디터 멈춤으로 끝난 커밋을 그대로 다시 올림(같이 돈 남의 탓일 때만)")
     pool.add_argument("--keep", action="store_true", help="test: 끝나도 자리를 풀지 않음(생성물을 옮기거나 이어서 시험할 때)")
     pool.add_argument("--rest", action="store_true", help="test: 유니티 없는 시험(quickTest)을 먼저 돌리고, 통과한 것을 뺀 나머지 EditMode만 에디터에서 돌림. 실패했거나 목록이 없으면 전부")
     pool.add_argument("--minutes", type=int, help="keep: 지금부터 몇 분 더 쓸지")
