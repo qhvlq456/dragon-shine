@@ -372,7 +372,7 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(playing(), 0)
 
     def test_branch_note_stays_with_that_branch(self) -> None:
-        # 12-24: 내용 분기의 PlayMode 실패 메모가 같이 실린 프레임워크 분기 결과에도 붙어 남의 실패로 읽혔다
+        # 12-24: 한 분기의 PlayMode 실패 메모가 같이 실린 다른 분기 결과에도 붙어 남의 실패로 읽혔다
         editor = FakeEditor(self.tree, {"T.One": lambda tree: None})
         editor.run_playmode = lambda name: [batch.TestRow(name, "Failed" if name == "P.Bad" else "Passed", 1, "깨짐")]
         subs = [self.branch("a", "A.cs", "a", playmode=["P.Bad"]), self.branch("b", "B.cs", "b", filters=["NoSuchTest"])]
@@ -383,7 +383,7 @@ class BatchTests(unittest.TestCase):
         self.assertNotIn("필터에 맞는 시험 없음", out["a"].note)
 
     def test_editmode_failure_still_runs_playmode_and_reports_both(self) -> None:
-        # 12-24: EditMode가 떨어지면 PlayMode를 돌지 않아 ui-54가 한 바퀴에 실패 하나씩 일곱 번 돌았다
+        # 12-24: EditMode가 떨어지면 PlayMode를 돌지 않아 한 분기가 한 바퀴에 실패 하나씩 일곱 번 돌았다
         config = {**self.CONFIG, "playmodeAll": "Game.Tests", "playmodePaths": ["Assets"]}
         editor = FakeEditor(self.tree, {"T.One": lambda tree: "깨짐" if (tree / "Assets" / "A.cs").exists() else None})
         editor.run_playmode = lambda name: [batch.TestRow("P.Window", "Failed", 1, "창이 안 열림")]
@@ -394,7 +394,7 @@ class BatchTests(unittest.TestCase):
         self.assertIn("[PlayMode] P.Window", names, "EditMode 실패와 PlayMode 실패를 한 결과에")
 
     def test_same_binary_file_defers_the_later_branch(self) -> None:
-        # 12-24: effects.xlsx를 두 분기가 같이 바꿔 콘텐츠·ui-54 묶음이 세 번 멈췄다
+        # 12-24: 같은 xlsx를 두 분기가 같이 바꿔 둘 다 세 번 멈췄다
         subs = [self.branch("a", "T.xlsx", "a\x00표"), self.branch("b", "T.xlsx", "b\x00표")]
         out = self.run_batch(subs, {"T.One": lambda tree: None})
         self.assertEqual(out["a"].status, "통과", "앞 분기는 그대로 돈다")
