@@ -382,6 +382,41 @@ class BatchTests(unittest.TestCase):
         self.assertIn("b의 필터에 맞는 시험 없음", out["b"].note)
         self.assertNotIn("필터에 맞는 시험 없음", out["a"].note)
 
+    def test_editmode_failure_still_runs_playmode_and_reports_both(self) -> None:
+        # 12-24: EditMode가 떨어지면 PlayMode를 돌지 않아 ui-54가 한 바퀴에 실패 하나씩 일곱 번 돌았다
+        config = {**self.CONFIG, "playmodeAll": "Game.Tests", "playmodePaths": ["Assets"]}
+        editor = FakeEditor(self.tree, {"T.One": lambda tree: "깨짐" if (tree / "Assets" / "A.cs").exists() else None})
+        editor.run_playmode = lambda name: [batch.TestRow("P.Window", "Failed", 1, "창이 안 열림")]
+        out = batch.run_batch(self.repo, self.tree, "main", [self.branch("a", "A.cs", "a")], editor, config)
+        self.assertEqual(out["a"].status, "실패")
+        names = [n for n, _ in out["a"].failures]
+        self.assertIn("T.One", names)
+        self.assertIn("[PlayMode] P.Window", names, "EditMode 실패와 PlayMode 실패를 한 결과에")
+
+    def test_same_binary_file_defers_the_later_branch(self) -> None:
+        # 12-24: effects.xlsx를 두 분기가 같이 바꿔 콘텐츠·ui-54 묶음이 세 번 멈췄다
+        subs = [self.branch("a", "T.xlsx", "a\x00표"), self.branch("b", "T.xlsx", "b\x00표")]
+        out = self.run_batch(subs, {"T.One": lambda tree: None})
+        self.assertEqual(out["a"].status, "통과", "앞 분기는 그대로 돈다")
+        self.assertEqual(out["b"].status, "미룸")
+        self.assertIn("Assets/T.xlsx", out["b"].note)
+
+    def test_deferred_goes_back_to_the_queue_without_a_result(self) -> None:
+        sub = self.branch("b", "B.cs", "b")
+        batch.put(self.repo, sub)
+        [got] = batch.collect(self.repo, "pool_a")
+        batch.finish(self.repo, "pool_a", got, batch.Outcome("미룸", "다음 묶음으로 미룸"))
+        self.assertEqual(len(batch.ready(self.repo)), 1, "다음 묶음이 가져가게 줄로 되돌림")
+        self.assertIsNone(batch.take_result(self.repo, "b", sub.sha))
+
+    def test_stalled_commit_is_refused_until_asked(self) -> None:
+        sub = self.branch("a", "A.cs", "a")
+        batch.mark_stalled(self.repo, [sub], "Editor.log 10분 조용·응답 없음")
+        put, said = batch.put(self.repo, sub)
+        self.assertFalse(put)
+        self.assertIn("멈춤", said)
+        self.assertTrue(batch.put(self.repo, sub, stalled_ok=True)[0])
+
     def test_bake_runs_once_and_ignored_files_stay_out(self) -> None:
         subs = [self.branch("a", "A.cs", "a", bake=True), self.branch("b", "B.cs", "b", bake=True)]
         out = self.run_batch(subs, {"T.One": lambda tree: None})

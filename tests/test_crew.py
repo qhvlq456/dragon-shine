@@ -21,6 +21,7 @@ sys.path.insert(0, str(SKILL / "scripts"))
 
 import batch  # noqa: E402
 import crew  # noqa: E402
+import editor_stall  # noqa: E402
 import gitcmd  # noqa: E402
 import lock_file  # noqa: E402
 import memory  # noqa: E402
@@ -207,6 +208,27 @@ class PoolTestHelpersTests(unittest.TestCase):
         done = 'status: completed\nsummary: {"total":0,"passed":0,"failed":0,"skipped":0,"inconclusive":0}\nresults: []\n'
         with mock.patch.object(unity_editor, "answer", return_value=done), mock.patch.object(unity_editor.time, "sleep"):
             self.assertEqual(unity_editor.wait_test_status("unity", Path(".")), 1)
+
+    def test_failed_of_turns_last_failures_into_test_args(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sub = batch.Submission("lead", "fix", "abc")
+            batch.remember(root, sub, batch.Outcome("실패", "", [("A.B(1)", "x"), ("[PlayMode] P.C", "y")], stage="EditMode"))
+            self.assertEqual(pool_test.failed_args(root, "lead"), ["--mode editmode --filter 'A.B(1)'", "--mode playmode --filter P.C"])
+            batch.remember(root, sub, batch.Outcome("통과", ""))
+            self.assertEqual(pool_test.failed_args(root, "lead"), [], "마지막이 통과면 다시 돌 것 없음")
+
+    def test_watch_stops_a_quiet_test_wait(self) -> None:
+        running = "status: running\n"
+        with mock.patch.object(unity_editor, "answer", return_value=running), mock.patch.object(unity_editor.time, "sleep"), \
+                unity_editor.watching(lambda: "Editor.log 10분 조용·응답 없음"):
+            with self.assertRaises(editor_stall.Stalled):
+                unity_editor.wait_test_status("unity", Path("."))
+
+    def test_empty_failure_message_gets_log_tail(self) -> None:
+        rows = unity_editor.parse_rows("Failed\t1\tA.B\t\t\nPassed\t1\tA.C\t\t\n", lambda: "끝 줄")
+        self.assertEqual(rows[0].message, "(실패 문구 없음) 에디터 로그 끝: 끝 줄")
+        self.assertEqual(rows[1].message, "")
 
     def test_test_status_parse(self) -> None:
         self.assertIsNone(unity_editor.parse_test_status("status: running\n"))
